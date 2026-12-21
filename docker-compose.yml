@@ -14,6 +14,7 @@ services:
       OTHER_CHANCE: ${OTHER_CHANCE:-0.35}
       APP_TZ: ${APP_TZ:-Africa/Casablanca}
       TZ: ${APP_TZ:-Africa/Casablanca}
+      CLOSED_MODE: ${CLOSED_MODE:-idle}
       PROXY_URLS: ${PROXY_URLS}
     volumes:
       - votes_data:/data
