@@ -8,6 +8,7 @@ Runs unattended on Coolify / Docker:
 - votes through a rotating proxy gateway (ProxyEmpire residential/datacenter) so every vote gets a fresh IP
 - keeps a configurable lead over the runner-up (`MARGIN`), topping up fast if the gap shrinks
 - every day at `DAILY_AT` (00:00 Africa/Casablanca) rebuilds a daily safety lead (`DAILY_MARGIN`)
+- optional **realism dip**: during `[DIP_END - DIP_HOURS, DIP_END)` it pushes the runner-up `DIP_LEAD` above our candidate (looks like a natural back-and-forth), then the guard reclaims #1 before `DIP_END` and the midnight check rebuilds the full margin
 - as soon as the site closes voting (`open=false`) it stops voting and stays alive idle (`CLOSED_MODE=idle`) or exits 0 (`CLOSED_MODE=exit`)
 - touches `/data/heartbeat` so Docker/Coolify healthchecks stay green
 - adds realistic secondary votes to other candidates (never the runner-up) and paces votes with jitter
@@ -42,6 +43,9 @@ Copy `env.example` and set the values (or set them in Coolify → Environment Va
 | `APP_TZ` | `Africa/Casablanca` | Timezone for the daily check |
 | `OTHER_CHANCE` | `0.35` | Chance a vote session also votes another candidate |
 | `PROXY_URLS` | — | Rotating gateway(s) or proxy list, newline/comma separated |
+| `DIP_END` | — (off) | End of the realism dip, ISO local time (e.g. `2026-12-26T23:30`) |
+| `DIP_HOURS` | `4` | Dip window length ending at `DIP_END` |
+| `DIP_LEAD` | `12` | How far the runner-up leads during the dip |
 | `CLOSED_MODE` | `idle` | `idle` = stop voting and stay alive; `exit` = exit 0 |
 | `DATA_DIR` | `/data` (Docker) | State, heartbeat, logs |
 

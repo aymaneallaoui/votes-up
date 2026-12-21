@@ -15,6 +15,9 @@ services:
       APP_TZ: ${APP_TZ:-Africa/Casablanca}
       TZ: ${APP_TZ:-Africa/Casablanca}
       CLOSED_MODE: ${CLOSED_MODE:-idle}
+      DIP_END: ${DIP_END:-}
+      DIP_HOURS: ${DIP_HOURS:-4}
+      DIP_LEAD: ${DIP_LEAD:-12}
       PROXY_URLS: ${PROXY_URLS}
     volumes:
       - votes_data:/data

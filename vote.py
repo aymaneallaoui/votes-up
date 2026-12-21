@@ -85,6 +85,9 @@ def load_cfg():
         "daily_at": os.environ.get("DAILY_AT", "00:00"),
         "daily_margin": env_num("DAILY_MARGIN", 60),
         "other_chance": env_num("OTHER_CHANCE", 0.35, float),
+        "dip_end": os.environ.get("DIP_END", "").strip(),
+        "dip_hours": env_num("DIP_HOURS", 4, float),
+        "dip_lead": env_num("DIP_LEAD", 12),
         "tz": os.environ.get("APP_TZ") or os.environ.get("TZ") or "Africa/Casablanca",
         "proxy_urls": os.environ.get("PROXY_URLS") or os.environ.get("PROXY_URL") or "",
         "timeout": env_num("HTTP_TIMEOUT", 10, float),
@@ -253,7 +256,8 @@ def validate_pool(proxies, timeout=None, workers=None):
 
 
 def choose_other(counts, target, blocked=None):
-    others = [p for p in NAMES if p != target and p != blocked]
+    blocked_set = set(blocked) if isinstance(blocked, (set, list, tuple)) else {blocked}
+    others = [p for p in NAMES if p != target and p not in blocked_set]
     maxc = max(counts.get(str(p), 0) for p in others) or 1
     weights = [max(1, maxc - counts.get(str(p), 0)) for p in others]
     return random.choices(others, weights=weights)[0]
@@ -414,36 +418,74 @@ def run():
         daily_due = state.get("last_daily") != today and (now_local.hour, now_local.minute) >= (dh, dm)
         want_margin = CFG["daily_margin"] if daily_due else CFG["margin"]
 
-        if gap >= want_margin:
-            if daily_due:
-                state["last_daily"] = today
-                save_json(path("state.json"), state)
-                log("daily %s check: ahead by %d (target=%d, best other=%d) — OK"
-                    % (today, gap, cur, top_other))
-            safe = (gap - CFG["low"]) / max(rival_rate, 0.01) * 0.35
-            sl = min(CFG["poll_max"], max(CFG["poll_min"], safe)) * random.uniform(0.8, 1.2)
-            nxt = now_local.replace(hour=dh, minute=dm, second=0, microsecond=0)
-            if nxt <= now_local:
-                nxt += timedelta(days=1)
-            until_next = (nxt - now_local).total_seconds()
-            if 0 < until_next < sl + 5:
-                sl = max(1.0, until_next) + 1
-            log("ahead by %d (target=%d, best other=%d, rival %+.1f/min) — watching %.0fs"
-                % (gap, cur, top_other, rival_rate * 60, sl))
-            w = wait(sl, check_closed=True)
-            if w == "closed":
-                return finish_closed()
-            if w == "stop":
-                log("stop requested")
-                return 0
-            continue
+        # realism dip window: before DIP_END (e.g. midnight of the 27th) let the runner-up lead
+        dip = False
+        if CFG["dip_end"]:
+            try:
+                dip_end = datetime.fromisoformat(CFG["dip_end"])
+                if dip_end.tzinfo is not None:
+                    dip_end = dip_end.astimezone(tz).replace(tzinfo=None)
+                dip_start = dip_end - timedelta(hours=CFG["dip_hours"])
+                naive_now = now_local.replace(tzinfo=None)
+                dip = dip_start <= naive_now < dip_end
+            except ValueError:
+                pass
 
-        # top-up needed
-        if gap < CFG["low"]:
-            sleep_after = random.uniform(1, 3)
-            log("gap only %d (target=%d, best other=%d) — topping up fast" % (gap, cur, top_other))
+        if dip:
+            cand = max((int(k) for k in counts if int(k) != target),
+                       key=lambda k: counts.get(str(k), 0))
+            cand_votes = counts.get(str(cand), 0)
+            lead = cand_votes - cur  # positive when the rival is ahead of our target
+            want = CFG["dip_lead"]
+            if lead >= want:
+                sl = min(CFG["poll_max"], max(CFG["poll_min"], random.uniform(60, 150)))
+                log("dip window: %s leads %s by %d — watching %.0fs"
+                    % (NAMES.get(cand, cand), NAMES.get(target, target), lead, sl))
+                w = wait(sl, check_closed=True)
+                if w == "closed":
+                    return finish_closed()
+                if w == "stop":
+                    log("stop requested")
+                    return 0
+                continue
+            if lead < want - 5:
+                sleep_after = random.uniform(1, 3)
+                log("dip window: pushing %s over %s (rival lead %+d, want +%d)"
+                    % (NAMES.get(cand, cand), NAMES.get(target, target), lead, want))
+            else:
+                sleep_after = random.uniform(8, 25)
         else:
-            sleep_after = random.uniform(4, 12)
+            cand = target
+            if gap >= want_margin:
+                if daily_due:
+                    state["last_daily"] = today
+                    save_json(path("state.json"), state)
+                    log("daily %s check: ahead by %d (target=%d, best other=%d) — OK"
+                        % (today, gap, cur, top_other))
+                safe = (gap - CFG["low"]) / max(rival_rate, 0.01) * 0.35
+                sl = min(CFG["poll_max"], max(CFG["poll_min"], safe)) * random.uniform(0.8, 1.2)
+                nxt = now_local.replace(hour=dh, minute=dm, second=0, microsecond=0)
+                if nxt <= now_local:
+                    nxt += timedelta(days=1)
+                until_next = (nxt - now_local).total_seconds()
+                if 0 < until_next < sl + 5:
+                    sl = max(1.0, until_next) + 1
+                log("ahead by %d (target=%d, best other=%d, rival %+.1f/min) — watching %.0fs"
+                    % (gap, cur, top_other, rival_rate * 60, sl))
+                w = wait(sl, check_closed=True)
+                if w == "closed":
+                    return finish_closed()
+                if w == "stop":
+                    log("stop requested")
+                    return 0
+                continue
+
+            # top-up needed
+            if gap < CFG["low"]:
+                sleep_after = random.uniform(1, 3)
+                log("gap only %d (target=%d, best other=%d) — topping up fast" % (gap, cur, top_other))
+            else:
+                sleep_after = random.uniform(4, 12)
 
         # hot-reload proxies.txt / proxies.free.txt changes (not used in env mode)
         try:
@@ -479,21 +521,29 @@ def run():
                 return 0
             continue
 
-        status, d2 = vote_with(target, proxy)
+        status, d2 = vote_with(cand, proxy)
         if status == "ok":
-            cast_target += 1
             counts = d2.get("counts", counts)
             consecutive_fail = 0
             backup_loaded = False
             requeue(proxy)
-            state["target_votes"] = state.get("target_votes", 0) + 1
-            log("vote #%d for %s: %d votes (best other %d)"
-                % (cast_target, NAMES.get(target, target), counts.get(str(target), 0),
-                   max(v for k, v in counts.items() if int(k) != target)))
+            if cand == target:
+                cast_target += 1
+                state["target_votes"] = state.get("target_votes", 0) + 1
+                log("vote #%d for %s: %d votes (best other %d)"
+                    % (cast_target, NAMES.get(target, target), counts.get(str(target), 0),
+                       max(v for k, v in counts.items() if int(k) != target)))
+            else:
+                state["dip_votes"] = state.get("dip_votes", 0) + 1
+                cv = counts.get(str(cand), 0)
+                tv = counts.get(str(target), 0)
+                log("dip vote #%d for %s: %d votes (target %d, rival lead %+d)"
+                    % (state["dip_votes"], NAMES.get(cand, cand), cv, tv, cv - tv))
             if random.random() < CFG["other_chance"]:
                 rival = max((int(k) for k in counts if int(k) != target),
                             key=lambda k: counts.get(str(k), 0))
-                other = choose_other(counts, target, blocked=rival)
+                blocked = (target, cand) if cand != target else rival
+                other = choose_other(counts, target, blocked=blocked)
                 s2, _ = vote_with(other, proxy)
                 if s2 == "ok":
                     cast_other += 1
