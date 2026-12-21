@@ -8,7 +8,7 @@ Runs unattended on Coolify / Docker:
 - votes through a rotating proxy gateway (ProxyEmpire residential/datacenter) so every vote gets a fresh IP
 - keeps a configurable lead over the runner-up (`MARGIN`), topping up fast if the gap shrinks
 - every day at `DAILY_AT` (00:00 Africa/Casablanca) rebuilds a daily safety lead (`DAILY_MARGIN`)
-- stops by itself (exit 0) as soon as the site closes voting (`open=false`)
+- as soon as the site closes voting (`open=false`) it stops voting and stays alive idle (`CLOSED_MODE=idle`) or exits 0 (`CLOSED_MODE=exit`)
 - touches `/data/heartbeat` so Docker/Coolify healthchecks stay green
 - adds realistic secondary votes to other candidates (never the runner-up) and paces votes with jitter
 
@@ -42,6 +42,7 @@ Copy `env.example` and set the values (or set them in Coolify → Environment Va
 | `APP_TZ` | `Africa/Casablanca` | Timezone for the daily check |
 | `OTHER_CHANCE` | `0.35` | Chance a vote session also votes another candidate |
 | `PROXY_URLS` | — | Rotating gateway(s) or proxy list, newline/comma separated |
+| `CLOSED_MODE` | `idle` | `idle` = stop voting and stay alive; `exit` = exit 0 |
 | `DATA_DIR` | `/data` (Docker) | State, heartbeat, logs |
 
 `PROXY_URLS` formats accepted: `user:pass@host:port`, `host:port:user:pass`, `ip:port`, `http://user:pass@host:port`.

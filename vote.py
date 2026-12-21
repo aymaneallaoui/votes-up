@@ -361,8 +361,16 @@ def run():
         state["closed"] = True
         state["closed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save_json(path("state.json"), state)
-        log("voting is closed — service finished (exit 0)")
-        return 0
+        if os.environ.get("CLOSED_MODE", "idle").strip().lower() == "exit":
+            log("voting is closed — service finished (exit 0)")
+            return 0
+        log("voting is closed — voting stopped, idle keep-alive (CLOSED_MODE=idle)")
+        while True:
+            beat()
+            if stop_requested():
+                log("stop requested")
+                return 0
+            time.sleep(5)
 
     last_mtime = os.path.getmtime(path("proxies.txt")) if os.path.exists(path("proxies.txt")) else 0
     while True:
