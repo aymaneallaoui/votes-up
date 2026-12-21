@@ -1,0 +1,86 @@
+# votes-up
+
+Guard service that keeps candidate **عبد الله علاوي (4)** on top of the
+[شخصية السنة poll on mideltcom.com](https://mideltcom.com/shakhsiyat-assana/).
+
+Runs unattended on Coolify / Docker:
+
+- votes through a rotating proxy gateway (ProxyEmpire residential/datacenter) so every vote gets a fresh IP
+- keeps a configurable lead over the runner-up (`MARGIN`), topping up fast if the gap shrinks
+- every day at `DAILY_AT` (00:00 Africa/Casablanca) rebuilds a daily safety lead (`DAILY_MARGIN`)
+- stops by itself (exit 0) as soon as the site closes voting (`open=false`)
+- touches `/data/heartbeat` so Docker/Coolify healthchecks stay green
+- adds realistic secondary votes to other candidates (never the runner-up) and paces votes with jitter
+
+## How the poll works (reverse engineered live)
+
+| What | Finding |
+|---|---|
+| Results | `GET /wp-json/mideltcom/v1/results?token=…` → `open`, `total`, `counts`, `voted` |
+| Vote | `POST /wp-json/mideltcom/v1/vote` `{"participant": N, "token": "<32 hex>"}` |
+| Token | Client-generated (localStorage `mcv_token`), one vote per candidate per token; invalid tokens are replaced by a server UUID |
+| IP cap | **5 votes per candidate per IP** (`ip_limit`), `X-Forwarded-For` ignored → proxies required |
+| Anti-abuse | no CSRF/nonce, no captcha, no rate limit, no UA/origin/cookie check |
+| Closed | `POST` returns `{"code":"closed"}` / results `open=false` |
+
+Rotating gateways (ProxyEmpire) hand out a fresh IP per connection, so the 5-per-IP cap
+effectively disappears; the script detects them by host and skips per-proxy budget tracking.
+Fixed IP lists (datacenter/ISP) are also supported, capped at 5 votes per IP per candidate.
+
+## Configuration
+
+Copy `env.example` and set the values (or set them in Coolify → Environment Variables):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TARGET` | `4` | Candidate number |
+| `MARGIN` | `45` | Lead kept over the runner-up during the day |
+| `LOW` | `20` | Below this lead, top-up goes fast (1–3 s) |
+| `POLL_MIN` / `POLL_MAX` | `30` / `120` | Watch interval when comfortably ahead (shrinks if rival gains) |
+| `DAILY_AT` | `00:00` | Daily top-up time (in `APP_TZ`) |
+| `DAILY_MARGIN` | `60` | Lead rebuilt at the daily check |
+| `APP_TZ` | `Africa/Casablanca` | Timezone for the daily check |
+| `OTHER_CHANCE` | `0.35` | Chance a vote session also votes another candidate |
+| `PROXY_URLS` | — | Rotating gateway(s) or proxy list, newline/comma separated |
+| `DATA_DIR` | `/data` (Docker) | State, heartbeat, logs |
+
+`PROXY_URLS` formats accepted: `user:pass@host:port`, `host:port:user:pass`, `ip:port`, `http://user:pass@host:port`.
+ProxyEmpire rotating residential example:
+`r_USER-country-ma:PASSWORD@v2.proxyempire.io:5000`.
+When `PROXY_URLS` is unset, the service reads `DATA_DIR/proxies.txt` (or `./proxies.txt`).
+
+## Run
+
+```bash
+# local (python 3.11+)
+PROXY_URLS='...' DATA_DIR=./data python3 vote.py run
+
+# docker
+docker build -t votes-up .
+docker run -d --name votes-up --restart on-failure -e PROXY_URLS='...' -v votes_data:/data votes-up
+
+# docker compose
+cp env.example .env && $EDITOR .env
+docker compose up -d --build
+
+# ops
+python3 vote.py status   # live standings + heartbeat age
+python3 vote.py health   # exit 0 if heartbeat < 300s
+python3 vote.py stop     # graceful stop (writes DATA_DIR/STOP)
+```
+
+## Coolify deploy
+
+1. **New Resource → Public Repository** → this repo → Build Pack **Dockerfile** (or **Docker Compose** using `docker-compose.yml`).
+2. **Environment Variables**: add `PROXY_URLS` (secret), optional `TARGET`, `MARGIN`, `LOW`, `DAILY_MARGIN`, `DAILY_AT`.
+3. **Persistent Storage**: mount volume at `/data` (keeps state, heartbeat, logs across deploys).
+4. **Healthcheck**: Dockerfile already defines `python3 vote.py health` (heartbeat < 300 s); Coolify picks it up automatically.
+5. **Restart policy**: `on-failure` in compose — when the poll closes the container exits 0 and stays stopped instead of restarting.
+6. No public port is needed; deploy shows no exposed ports and logs stream in Coolify.
+
+## Files
+
+- `vote.py` — service (API client, proxy rotation, guard, daily check, closed detection)
+- `proxies.free.txt` — free backup proxies loaded only if the primary gateway fails 5 times in a row
+- `Dockerfile`, `docker-compose.yml` — Coolify/Docker packaging
+- `env.example` — documented settings

@@ -1,0 +1,9 @@
+data/
+__pycache__/
+*.pyc
+proxies.txt
+*.log
+.env
+.empryo/
+used_proxies.json
+state.json
