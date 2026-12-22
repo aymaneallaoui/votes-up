@@ -12,7 +12,7 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
-import queue
+from queue import Queue, Empty
 import random
 import re
 import secrets
@@ -400,7 +400,7 @@ def run():
            CFG["daily_at"], CFG["tz"], CFG["daily_margin"], len(load_proxies()), len(queue), CFG["tz"]))
     if not queue:
         log("WARNING: no working proxy configured (set PROXY_URLS or provide proxies.txt)")
-    token_q = queue.Queue()
+    token_q = Queue()
     pool_stop = threading.Event()
     if CFG["captcha_key"]:
         CFG["turnstile_sitekey"] = fetch_sitekey()
@@ -430,7 +430,7 @@ def run():
         while True:
             try:
                 t, ts = token_q.get_nowait()
-            except queue.Empty:
+            except Empty:
                 break
             if time.time() - ts < 240:
                 return t
