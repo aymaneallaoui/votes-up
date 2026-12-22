@@ -615,12 +615,12 @@ def run():
                     return 0
                 continue
 
-            # top-up needed; stay organic (~5-6 votes/min) even while catching up
+            # top-up needed; slower organic trickle (~1.5-2.5 votes/min)
             if gap < CFG["low"]:
-                sleep_after = random.uniform(2.5, 6)
+                sleep_after = random.uniform(8, 18)
                 log("gap only %d (target=%d, best other=%d) — topping up" % (gap, cur, top_other))
             else:
-                sleep_after = random.uniform(6, 16)
+                sleep_after = random.uniform(15, 35)
 
         # hot-reload proxies.txt / proxies.free.txt changes (not used in env mode)
         try:
