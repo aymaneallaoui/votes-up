@@ -12,11 +12,13 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import queue
 import random
 import re
 import secrets
 import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -91,6 +93,7 @@ def load_cfg():
         "dip_lead": env_num("DIP_LEAD", 10),
         "captcha_key": (os.environ.get("CAPTCHA_API_KEY") or "").strip(),
         "captcha_provider": (os.environ.get("CAPTCHA_PROVIDER") or "").strip().lower(),
+        "captcha_workers": env_num("CAPTCHA_WORKERS", 3),
         "turnstile_action": os.environ.get("TURNSTILE_ACTION", "vote"),
         "turnstile_sitekey": "",
         "tz": os.environ.get("APP_TZ") or os.environ.get("TZ") or "Africa/Casablanca",
@@ -397,13 +400,41 @@ def run():
            CFG["daily_at"], CFG["tz"], CFG["daily_margin"], len(load_proxies()), len(queue), CFG["tz"]))
     if not queue:
         log("WARNING: no working proxy configured (set PROXY_URLS or provide proxies.txt)")
+    token_q = queue.Queue()
+    pool_stop = threading.Event()
     if CFG["captcha_key"]:
         CFG["turnstile_sitekey"] = fetch_sitekey()
         provider = CFG["captcha_provider"] or ("capsolver" if CFG["captcha_key"].startswith("CAP-") else "2captcha")
-        log("captcha solver enabled: provider=%s sitekey=%s action=%s"
-            % (provider, CFG["turnstile_sitekey"], CFG["turnstile_action"]))
+        log("captcha solver enabled: provider=%s sitekey=%s action=%s workers=%d"
+            % (provider, CFG["turnstile_sitekey"], CFG["turnstile_action"], CFG["captcha_workers"]))
+
+        def solver_worker():
+            while not pool_stop.is_set():
+                if token_q.qsize() < 4:
+                    t = solve_turnstile()
+                    if t:
+                        token_q.put((t, time.time()))
+                    else:
+                        time.sleep(2)
+                else:
+                    time.sleep(0.4)
+
+        for _ in range(max(1, CFG["captcha_workers"])):
+            threading.Thread(target=solver_worker, daemon=True).start()
     else:
         log("WARNING: CAPTCHA_API_KEY not set — votes will fail if the site requires Turnstile")
+
+    def take_captcha():
+        if not CFG["captcha_key"]:
+            return ""
+        while True:
+            try:
+                t, ts = token_q.get_nowait()
+            except queue.Empty:
+                break
+            if time.time() - ts < 240:
+                return t
+        return solve_turnstile() or ""
     snapshots = []
     cast_target = 0
     cast_other = 0
@@ -429,7 +460,7 @@ def run():
     def do_vote(participant, proxy):
         for _ in range(3):
             token = secrets.token_hex(16)
-            captcha = solve_turnstile() if CFG.get("captcha_key") else ""
+            captcha = take_captcha()
             try:
                 code, d = api_post_vote(participant, token, proxy=proxy, captcha=captcha)
             except Exception:
@@ -584,12 +615,12 @@ def run():
                     return 0
                 continue
 
-            # top-up needed (paced so recoveries look organic, not a 20-vote/minute burst)
+            # top-up needed; when behind, move quickly to take the lead back
             if gap < CFG["low"]:
-                sleep_after = random.uniform(3, 8)
+                sleep_after = random.uniform(1.5, 4)
                 log("gap only %d (target=%d, best other=%d) — topping up" % (gap, cur, top_other))
             else:
-                sleep_after = random.uniform(7, 18)
+                sleep_after = random.uniform(5, 12)
 
         # hot-reload proxies.txt / proxies.free.txt changes (not used in env mode)
         try:
@@ -649,7 +680,10 @@ def run():
                     if s3 == "ok":
                         counts = d3.get("counts", counts)
                         log("  + organic vote for %s" % NAMES.get(target, target))
-            if random.random() < CFG["other_chance"]:
+            cur_t = counts.get(str(target), 0)
+            best_t = max(v for k, v in counts.items() if int(k) != target)
+            chance = CFG["other_chance"] * (1.0 if cur_t >= best_t else 0.2)
+            if random.random() < chance:
                 rival = max((int(k) for k in counts if int(k) != target),
                             key=lambda k: counts.get(str(k), 0))
                 blocked = (target, cand) if cand != target else rival
