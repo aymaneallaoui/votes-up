@@ -18,7 +18,8 @@ Runs unattended on Coolify / Docker:
 | What | Finding |
 |---|---|
 | Results | `GET /wp-json/mideltcom/v1/results?token=…` → `open`, `total`, `counts`, `voted` |
-| Vote | `POST /wp-json/mideltcom/v1/vote` `{"participant": N, "token": "<32 hex>"}` |
+| Vote | `POST /wp-json/mideltcom/v1/vote` `{"participant": N, "token": "<32 hex>", "captcha": "<Turnstile token>"}` |
+| Captcha | Plugin 1.3.0 added Cloudflare Turnstile (sitekey from page `data-cfg.turnstile`, action `vote`); missing/invalid token → 403 `{"code":"captcha"}` |
 | Token | Client-generated (localStorage `mcv_token`), one vote per candidate per token; invalid tokens are replaced by a server UUID |
 | IP cap | **5 votes per candidate per IP** (`ip_limit`), `X-Forwarded-For` ignored → proxies required |
 | Anti-abuse | no CSRF/nonce, no captcha, no rate limit, no UA/origin/cookie check |
@@ -46,6 +47,8 @@ Copy `env.example` and set the values (or set them in Coolify → Environment Va
 | `DIP_END` | — (off) | End of the realism dip, ISO local time (e.g. `2026-12-26T23:00`) |
 | `DIP_HOURS` | `4` | Dip window length ending at `DIP_END` |
 | `DIP_LEAD` | `10` | How far the runner-up leads during the dip |
+| `CAPTCHA_PROVIDER` | `capsolver` | `capsolver` or `2captcha` (Turnstile solver) |
+| `CAPTCHA_API_KEY` | — | Solver API key; required since the site added Cloudflare Turnstile (vote POST returns `{"code":"captcha"}`) |
 | `CLOSED_MODE` | `idle` | `idle` = stop voting and stay alive; `exit` = exit 0 |
 | `DATA_DIR` | `/data` (Docker) | State, heartbeat, logs |
 
