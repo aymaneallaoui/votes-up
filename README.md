@@ -43,9 +43,9 @@ Copy `env.example` and set the values (or set them in Coolify → Environment Va
 | `APP_TZ` | `Africa/Casablanca` | Timezone for the daily check |
 | `OTHER_CHANCE` | `0.35` | Chance a vote session also votes another candidate |
 | `PROXY_URLS` | — | Rotating gateway(s) or proxy list, newline/comma separated |
-| `DIP_END` | — (off) | End of the realism dip, ISO local time (e.g. `2026-12-26T23:30`) |
+| `DIP_END` | — (off) | End of the realism dip, ISO local time (e.g. `2026-12-26T23:00`) |
 | `DIP_HOURS` | `4` | Dip window length ending at `DIP_END` |
-| `DIP_LEAD` | `12` | How far the runner-up leads during the dip |
+| `DIP_LEAD` | `10` | How far the runner-up leads during the dip |
 | `CLOSED_MODE` | `idle` | `idle` = stop voting and stay alive; `exit` = exit 0 |
 | `DATA_DIR` | `/data` (Docker) | State, heartbeat, logs |
 

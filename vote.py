@@ -87,7 +87,7 @@ def load_cfg():
         "other_chance": env_num("OTHER_CHANCE", 0.35, float),
         "dip_end": os.environ.get("DIP_END", "").strip(),
         "dip_hours": env_num("DIP_HOURS", 4, float),
-        "dip_lead": env_num("DIP_LEAD", 12),
+        "dip_lead": env_num("DIP_LEAD", 10),
         "tz": os.environ.get("APP_TZ") or os.environ.get("TZ") or "Africa/Casablanca",
         "proxy_urls": os.environ.get("PROXY_URLS") or os.environ.get("PROXY_URL") or "",
         "timeout": env_num("HTTP_TIMEOUT", 10, float),
@@ -448,12 +448,10 @@ def run():
                     log("stop requested")
                     return 0
                 continue
-            if lead < want - 5:
-                sleep_after = random.uniform(1, 3)
+            sleep_after = random.uniform(10, 26)
+            if lead % 10 == 0 or lead > want - 3:
                 log("dip window: pushing %s over %s (rival lead %+d, want +%d)"
                     % (NAMES.get(cand, cand), NAMES.get(target, target), lead, want))
-            else:
-                sleep_after = random.uniform(8, 25)
         else:
             cand = target
             if gap >= want_margin:
@@ -480,12 +478,12 @@ def run():
                     return 0
                 continue
 
-            # top-up needed
+            # top-up needed (paced so recoveries look organic, not a 20-vote/minute burst)
             if gap < CFG["low"]:
-                sleep_after = random.uniform(1, 3)
-                log("gap only %d (target=%d, best other=%d) — topping up fast" % (gap, cur, top_other))
+                sleep_after = random.uniform(3, 8)
+                log("gap only %d (target=%d, best other=%d) — topping up" % (gap, cur, top_other))
             else:
-                sleep_after = random.uniform(4, 12)
+                sleep_after = random.uniform(7, 18)
 
         # hot-reload proxies.txt / proxies.free.txt changes (not used in env mode)
         try:
@@ -539,6 +537,12 @@ def run():
                 tv = counts.get(str(target), 0)
                 log("dip vote #%d for %s: %d votes (target %d, rival lead %+d)"
                     % (state["dip_votes"], NAMES.get(cand, cand), cv, tv, cv - tv))
+                # natural trickle for our candidate even while dipping
+                if random.random() < 0.12:
+                    s3, d3 = vote_with(target, proxy)
+                    if s3 == "ok":
+                        counts = d3.get("counts", counts)
+                        log("  + organic vote for %s" % NAMES.get(target, target))
             if random.random() < CFG["other_chance"]:
                 rival = max((int(k) for k in counts if int(k) != target),
                             key=lambda k: counts.get(str(k), 0))
