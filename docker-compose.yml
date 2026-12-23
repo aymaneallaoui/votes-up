@@ -18,8 +18,6 @@ services:
       DIP_END: ${DIP_END:-}
       DIP_HOURS: ${DIP_HOURS:-4}
       DIP_LEAD: ${DIP_LEAD:-10}
-      CAPTCHA_PROVIDER: ${CAPTCHA_PROVIDER:-capsolver}
-      CAPTCHA_API_KEY: ${CAPTCHA_API_KEY:-}
       PROXY_URLS: ${PROXY_URLS}
     volumes:
       - votes_data:/data

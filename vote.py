@@ -9,20 +9,20 @@ Runs as a long-lived guard service:
   * touches DATA_DIR/heartbeat on every tick for Docker/Coolify healthchecks
 """
 import argparse
+import base64
 import concurrent.futures as cf
 import json
 import os
-from queue import Queue, Empty
 import random
 import re
 import secrets
 import signal
+import struct
 import sys
-import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -47,6 +47,212 @@ UAS = [
 ]
 
 ROTATING_HOSTS = {"v2.proxyempire.io", "datacenter.proxyempire.io", "unlimited.proxyempire.io"}
+
+# Glyph templates for the plugin 1.4.1 arithmetic captcha (two digits, 16x20 at 1x).
+CAPTCHA_TEMPLATES = {
+    "1": (
+        "......####......",
+        "......####......",
+        "....######......",
+        "....######......",
+        "..########......",
+        "..########......",
+        "......####......",
+        "......####......",
+        "......####......",
+        "......##........",
+        "......####......",
+        "......####......",
+        "......####......",
+        "......####......",
+        "......####......",
+        "......####......",
+        "......####......",
+        "......#.##......",
+        "..######.#####..",
+        "..#######.####..",
+    ),
+    "2": (
+        "....########....",
+        "....########....",
+        "..####....####..",
+        "..####....####..",
+        "####........####",
+        "####........####",
+        "............####",
+        "............####",
+        "..........####..",
+        "..........####..",
+        "........####....",
+        "........####....",
+        "......####......",
+        "......####......",
+        "....####........",
+        "....####........",
+        "..####..........",
+        "..####..........",
+        "################",
+        "################",
+    ),
+    "3": (
+        "..##########....",
+        "..##########....",
+        "####......####..",
+        "####......####..",
+        "............####",
+        "............####",
+        "..........####..",
+        "..........####..",
+        "......######....",
+        "......######....",
+        "..........####..",
+        "..........####..",
+        "............####",
+        "............####",
+        "............####",
+        "............####",
+        "####......####..",
+        "####......####..",
+        "..##########....",
+        "..##########....",
+    ),
+    "4": (
+        "..........####..",
+        "..........####..",
+        "........######..",
+        "........######..",
+        "......########..",
+        "......########..",
+        "....####..####..",
+        "....####..####..",
+        "..####....####..",
+        "..####....####..",
+        "####......####..",
+        "####......####..",
+        "######.......###",
+        "################",
+        "..........####..",
+        "..........####..",
+        "..........####..",
+        "..........####..",
+        "..........####..",
+        "..........####..",
+    ),
+    "5": (
+        "##############..",
+        "##############..",
+        "####............",
+        "####............",
+        "####............",
+        "####............",
+        "####..######....",
+        "####..######....",
+        "######....####..",
+        "######....####..",
+        "............####",
+        "............####",
+        "............####",
+        "............####",
+        "####........####",
+        "####........####",
+        "..####....####..",
+        "..####....####..",
+        "....########....",
+        "....########....",
+    ),
+    "6": (
+        "....########....",
+        "....########....",
+        "..####....####..",
+        "..####....####..",
+        "####........##..",
+        "####........##..",
+        "####............",
+        "####............",
+        "####..######....",
+        "####..######....",
+        "######....####..",
+        "######....####..",
+        "####........####",
+        "####........####",
+        "####........####",
+        "####........####",
+        "..####....####..",
+        "..####....####..",
+        "....########....",
+        "....########....",
+    ),
+    "7": (
+        "################",
+        "################",
+        "............####",
+        "............####",
+        "............####",
+        "............####",
+        "..........####..",
+        "..........####..",
+        "........####....",
+        "........####....",
+        "......####......",
+        "......####......",
+        "....####........",
+        "....####........",
+        "..####..........",
+        "..####..........",
+        "####............",
+        "####............",
+        "####............",
+        "####............",
+    ),
+    "8": (
+        "....########....",
+        "....########....",
+        "..####....####..",
+        "..####....####..",
+        "####........####",
+        "####........####",
+        "..####....####..",
+        "..####....####..",
+        "....########....",
+        "....########....",
+        "..####....####..",
+        "..####....####..",
+        "####........####",
+        "####........####",
+        "####........####",
+        "####........#.##",
+        "..####....####..",
+        "..####....####..",
+        "....########....",
+        "....########....",
+    ),
+    "9": (
+        "....########....",
+        "....########....",
+        "..####....####..",
+        "..####....####..",
+        "####........####",
+        "####........####",
+        "####........####",
+        "####........####",
+        "..####....######",
+        "..####....#####.",
+        "....######..####",
+        "....######..####",
+        "............####",
+        "............####",
+        "..##........####",
+        "..##........####",
+        "..####....####..",
+        "..####....####..",
+        "....########....",
+        "....########....",
+    ),
+}
+CAPTCHA_DIGITS = {
+    d: [[1 if c == "#" else 0 for c in row] for row in rows]
+    for d, rows in CAPTCHA_TEMPLATES.items()
+}
 
 PROXY_SOURCES = [
     "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=ipport&format=text&timeout=10000",
@@ -91,11 +297,6 @@ def load_cfg():
         "dip_end": os.environ.get("DIP_END", "").strip(),
         "dip_hours": env_num("DIP_HOURS", 4, float),
         "dip_lead": env_num("DIP_LEAD", 10),
-        "captcha_key": (os.environ.get("CAPTCHA_API_KEY") or "").strip(),
-        "captcha_provider": (os.environ.get("CAPTCHA_PROVIDER") or "").strip().lower(),
-        "captcha_workers": env_num("CAPTCHA_WORKERS", 3),
-        "turnstile_action": os.environ.get("TURNSTILE_ACTION", "vote"),
-        "turnstile_sitekey": "",
         "tz": os.environ.get("APP_TZ") or os.environ.get("TZ") or "Africa/Casablanca",
         "proxy_urls": os.environ.get("PROXY_URLS") or os.environ.get("PROXY_URL") or "",
         "timeout": env_num("HTTP_TIMEOUT", 10, float),
@@ -170,96 +371,161 @@ def api_get(api_path="results", proxy=None, timeout=None):
         return json.loads(r.read().decode("utf-8"))
 
 
-def http_json(url, payload, timeout=25, form=False):
-    if form:
-        body = urllib.parse.urlencode(payload).encode()
-        ctype = "application/x-www-form-urlencoded"
-    else:
-        body = json.dumps(payload).encode()
-        ctype = "application/json"
-    req = urllib.request.Request(
-        url, data=body, headers={"Content-Type": ctype, "User-Agent": random.choice(UAS)}
-    )
-    with opener().open(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
-
-
-def fetch_sitekey():
+def _decode_png(data):
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, chunks, w, h, ct = 8, [], 0, 0, 0
+    while pos + 8 <= len(data):
+        ln, typ = struct.unpack(">I4s", data[pos:pos + 8])
+        pos += 8
+        chunk = data[pos:pos + ln]
+        pos += ln + 4
+        if typ == b"IHDR":
+            w, h, depth, ct, _, _, interlace = struct.unpack(">IIBBBBB", chunk)
+            if depth != 8 or interlace:
+                return None
+        elif typ == b"IDAT":
+            chunks.append(chunk)
+    ch = {0: 1, 2: 3, 4: 2, 6: 4}.get(ct)
+    if not ch or not w or not h:
+        return None
     try:
-        req = urllib.request.Request(PAGE, headers=headers())
-        with opener().open(req, timeout=15) as r:
-            html = r.read().decode("utf-8", "replace")
-        m = re.search(r'"turnstile"\s*:\s*"([^"]+)"', html)
-        if m:
-            return m.group(1)
+        raw = zlib.decompress(b"".join(chunks))
+    except zlib.error:
+        return None
+    stride = w * ch
+    rows = []
+    prev = bytearray(stride)
+    p = 0
+    for _ in range(h):
+        ft = raw[p]
+        p += 1
+        line = bytearray(raw[p:p + stride])
+        p += stride
+        if ft == 1:
+            for i in range(ch, stride):
+                line[i] = (line[i] + line[i - ch]) & 255
+        elif ft == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 255
+        elif ft == 3:
+            for i in range(stride):
+                a = line[i - ch] if i >= ch else 0
+                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 255
+        elif ft == 4:
+            for i in range(stride):
+                a = line[i - ch] if i >= ch else 0
+                b = prev[i]
+                c = prev[i - ch] if i >= ch else 0
+                pp = a + b - c
+                pa, pb, pc = abs(pp - a), abs(pp - b), abs(pp - c)
+                line[i] = (line[i] + (a if (pa <= pb and pa <= pc) else (b if pb <= pc else c))) & 255
+        rows.append(bytes(line))
+        prev = line
+    return w, h, ch, ct, rows
+
+
+def _captcha_mask(png):
+    dec = _decode_png(png)
+    if not dec:
+        return None
+    w, h, ch, ct, rows = dec
+    if w % 2 or h % 2:
+        return None
+    W, H = w // 2, h // 2
+    mask = []
+    for y in range(H):
+        r0, r1 = rows[2 * y], rows[2 * y + 1]
+        row = []
+        for x in range(W):
+            dark = 0
+            for rb in (r0, r1):
+                for i in (2 * x * ch, (2 * x + 1) * ch):
+                    if ch == 1:
+                        ink = rb[i] < 130
+                    elif ch == 2:
+                        ink = rb[i] < 130
+                    else:
+                        ink = rb[i] < 100 and rb[i + 1] < 100 and rb[i + 2] < 180
+                    if ink:
+                        dark += 1
+            row.append(1 if dark >= 2 else 0)
+        mask.append(row)
+    return W, H, mask
+
+
+def _captcha_glyph(mask, x0, x1, h=20):
+    H = len(mask)
+    if H < h or x1 > len(mask[0]):
+        return None
+    counts = [sum(row[x0:x1]) for row in mask]
+    top = max(range(H - h + 1), key=lambda y: sum(counts[y:y + h]))
+    return [mask[y][x0:x1] for y in range(top, top + h)]
+
+
+def _digit_score(g, t):
+    inter = union = 0
+    for gy, ty in zip(g, t):
+        for gp, tp in zip(gy, ty):
+            if gp and tp:
+                inter += 1
+                union += 1
+            elif gp or tp:
+                union += 1
+    return inter / union if union else 0.0
+
+
+def _classify_digit(g):
+    scores = sorted(((_digit_score(g, t), d) for d, t in CAPTCHA_DIGITS.items()),
+                    key=lambda z: -z[0])
+    if not scores or scores[0][0] < 0.7:
+        return "", 0.0
+    if len(scores) > 1 and scores[0][0] - scores[1][0] < 0.08:
+        return "", 0.0
+    return scores[0][1], scores[0][0]
+
+
+def solve_captcha(img):
+    """Decode a mideltcom arithmetic captcha PNG; return (answer, confidence)."""
+    if not img:
+        return "", 0.0
+    if img.startswith("data:"):
+        img = img.split(",", 1)[1]
+    try:
+        png = base64.b64decode(img)
     except Exception:
-        pass
-    return "0x4AAAAAAG8k2UwSeIiMbiqV"
+        return "", 0.0
+    m = _captcha_mask(png)
+    if not m:
+        return "", 0.0
+    W, H, mask = m
+    if W != 142 or H != 44:
+        return "", 0.0
+    a = _captcha_glyph(mask, 8, 24)
+    b = _captcha_glyph(mask, 80, 96)
+    if not a or not b:
+        return "", 0.0
+    da, sa = _classify_digit(a)
+    db, sb = _classify_digit(b)
+    if not da or not db:
+        return "", min(sa, sb)
+    return str(int(da) + int(db)), min(sa, sb)
 
 
-def solve_turnstile():
-    """Return a fresh Cloudflare Turnstile token via CapSolver or 2Captcha."""
-    key = CFG.get("captcha_key", "")
-    if not key:
-        return ""
-    provider = CFG.get("captcha_provider") or ("capsolver" if key.startswith("CAP-") else "2captcha")
-    sitekey = CFG.get("turnstile_sitekey") or fetch_sitekey()
-    action = CFG.get("turnstile_action", "vote")
-    deadline = time.time() + 120
-    if provider == "capsolver":
-        try:
-            r = http_json("https://api.capsolver.com/createTask", {
-                "clientKey": key,
-                "task": {
-                    "type": "AntiTurnstileTaskProxyLess",
-                    "websiteURL": PAGE,
-                    "websiteKey": sitekey,
-                    "metadata": {"action": action},
-                },
-            })
-            if r.get("errorId"):
-                log("capsolver createTask error: %s" % r.get("errorDescription"))
-                return ""
-            tid = r.get("taskId")
-            while time.time() < deadline:
-                time.sleep(3)
-                s = http_json("https://api.capsolver.com/getTaskResult", {"clientKey": key, "taskId": tid})
-                if s.get("status") == "ready":
-                    return (s.get("solution") or {}).get("token", "")
-                if s.get("errorId"):
-                    log("capsolver getTaskResult error: %s" % s.get("errorDescription"))
-                    return ""
-        except Exception as e:
-            log("capsolver exception: %s" % e)
-            return ""
-        return ""
-    # 2captcha
-    try:
-        r = http_json("https://2captcha.com/in.php", {
-            "method": "turnstile", "key": key, "sitekey": sitekey,
-            "pageurl": PAGE, "action": action, "json": 1,
-        }, form=True)
-        if str(r.get("status")) != "1":
-            log("2captcha in.php error: %s" % r.get("request"))
-            return ""
-        rid = r.get("request")
-        while time.time() < deadline:
-            time.sleep(5)
-            s = http_json("https://2captcha.com/res.php?key=%s&action=get&id=%s&json=1" % (key, rid), {})
-            if str(s.get("status")) == "1":
-                return s.get("request", "")
-            if s.get("request") not in ("CAPCHA_NOT_READY",):
-                log("2captcha res.php: %s" % s.get("request"))
-                return ""
-    except Exception as e:
-        log("2captcha exception: %s" % e)
-    return ""
+def fetch_captcha(proxy=None):
+    req = urllib.request.Request(
+        API + "captcha?_=%d" % int(time.time() * 1000), headers=headers()
+    )
+    with opener(proxy).open(req, timeout=CFG.get("timeout", 10)) as r:
+        d = json.loads(r.read().decode("utf-8", "replace"))
+    return d.get("token", ""), d.get("img", "")
 
 
-def api_post_vote(participant, token, proxy=None, timeout=None, captcha=None):
+def api_post_vote(participant, token, proxy=None, timeout=None, captcha_token="", captcha_answer=""):
     payload = {"participant": participant, "token": token}
-    if captcha:
-        payload["captcha"] = captcha
+    if captcha_token:
+        payload["captcha_token"] = captcha_token
+        payload["captcha_answer"] = captcha_answer
     data = json.dumps(payload).encode()
     req = urllib.request.Request(
         API + "vote", data=data, method="POST",
@@ -400,41 +666,12 @@ def run():
            CFG["daily_at"], CFG["tz"], CFG["daily_margin"], len(load_proxies()), len(queue), CFG["tz"]))
     if not queue:
         log("WARNING: no working proxy configured (set PROXY_URLS or provide proxies.txt)")
-    token_q = Queue()
-    pool_stop = threading.Event()
-    if CFG["captcha_key"]:
-        CFG["turnstile_sitekey"] = fetch_sitekey()
-        provider = CFG["captcha_provider"] or ("capsolver" if CFG["captcha_key"].startswith("CAP-") else "2captcha")
-        log("captcha solver enabled: provider=%s sitekey=%s action=%s workers=%d"
-            % (provider, CFG["turnstile_sitekey"], CFG["turnstile_action"], CFG["captcha_workers"]))
-
-        def solver_worker():
-            while not pool_stop.is_set():
-                if token_q.qsize() < 4:
-                    t = solve_turnstile()
-                    if t:
-                        token_q.put((t, time.time()))
-                    else:
-                        time.sleep(2)
-                else:
-                    time.sleep(0.4)
-
-        for _ in range(max(1, CFG["captcha_workers"])):
-            threading.Thread(target=solver_worker, daemon=True).start()
-    else:
-        log("WARNING: CAPTCHA_API_KEY not set — votes will fail if the site requires Turnstile")
-
-    def take_captcha():
-        if not CFG["captcha_key"]:
-            return ""
-        while True:
-            try:
-                t, ts = token_q.get_nowait()
-            except Empty:
-                break
-            if time.time() - ts < 240:
-                return t
-        return solve_turnstile() or ""
+    try:
+        _ct, _img = fetch_captcha()
+        _ans, _conf = solve_captcha(_img)
+        log("captcha: local image OCR ready (sample answer=%s confidence=%.2f)" % (_ans or "?", _conf))
+    except Exception as e:
+        log("captcha: startup self-test failed: %s" % e)
     snapshots = []
     cast_target = 0
     cast_other = 0
@@ -460,9 +697,17 @@ def run():
     def do_vote(participant, proxy):
         for _ in range(3):
             token = secrets.token_hex(16)
-            captcha = take_captcha()
             try:
-                code, d = api_post_vote(participant, token, proxy=proxy, captcha=captcha)
+                ctoken, img = fetch_captcha(proxy)
+            except Exception:
+                return "net", None
+            answer, conf = solve_captcha(img)
+            if not answer:
+                log("captcha OCR failed (confidence %.2f) — retrying" % conf)
+                continue
+            try:
+                code, d = api_post_vote(participant, token, proxy=proxy,
+                                        captcha_token=ctoken, captcha_answer=answer)
             except Exception:
                 if proxy:
                     used.setdefault(proxy, {}).setdefault("_err", 0)
@@ -476,8 +721,8 @@ def run():
             if code_s == "already_voted":
                 continue
             if code_s == "captcha":
-                log("captcha rejected%s — retrying with a fresh token"
-                    % ("" if CFG.get("captcha_key") else " (CAPTCHA_API_KEY not set)"))
+                log("captcha rejected (answer %s, confidence %.2f) — retrying with a fresh one"
+                    % (answer, conf))
                 continue
             if code_s == "ip_limit":
                 return "ip_limit", d
