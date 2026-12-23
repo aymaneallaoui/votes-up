@@ -280,6 +280,22 @@ def env_num(name, default, cast=int):
         return default
 
 
+def parse_plan(value):
+    plan = []
+    for part in (value or "").split(","):
+        part = part.strip()
+        if ":" not in part:
+            continue
+        a, b = part.split(":", 1)
+        try:
+            cand, gap = int(a), int(b)
+        except ValueError:
+            continue
+        if 1 <= cand <= 18 and gap > 0:
+            plan.append((cand, gap))
+    return plan
+
+
 def load_cfg():
     here = os.path.dirname(os.path.abspath(__file__))
     data_dir = os.environ.get("DATA_DIR") or os.path.join(here, "data")
@@ -307,6 +323,10 @@ def load_cfg():
         "ntfy_topic": (os.environ.get("NTFY_TOPIC") or "").strip(),
         "ntfy_server": (os.environ.get("NTFY_SERVER") or "https://ntfy.sh").strip().rstrip("/"),
         "notify_cooldown": env_num("NOTIFY_COOLDOWN", 300, float),
+        "plan_start": os.environ.get("PLAN_START", "").strip(),
+        "plan_end": os.environ.get("PLAN_END", "").strip(),
+        "boost_base": env_num("BOOST_BASE", 3),
+        "boost_plan": parse_plan(os.environ.get("BOOST_PLAN", "")),
         "tz": os.environ.get("APP_TZ") or os.environ.get("TZ") or "Africa/Casablanca",
         "proxy_urls": os.environ.get("PROXY_URLS") or os.environ.get("PROXY_URL") or "",
         "timeout": env_num("HTTP_TIMEOUT", 10, float),
@@ -357,6 +377,27 @@ def seconds_until_quiet_end(now_local):
         return 0
     cur = now_local.hour * 3600 + now_local.minute * 60 + now_local.second
     return (qe * 60 - cur) % 86400 or 86400
+
+
+def plan_active(now_local):
+    if not CFG.get("boost_plan") or not CFG.get("plan_start"):
+        return False
+    naive_now = now_local.replace(tzinfo=None)
+    try:
+        start = datetime.fromisoformat(CFG["plan_start"])
+        if start.tzinfo is not None:
+            start = start.astimezone(now_local.tzinfo).replace(tzinfo=None)
+        if naive_now < start:
+            return False
+        if CFG.get("plan_end"):
+            end = datetime.fromisoformat(CFG["plan_end"])
+            if end.tzinfo is not None:
+                end = end.astimezone(now_local.tzinfo).replace(tzinfo=None)
+            if naive_now >= end:
+                return False
+        return True
+    except ValueError:
+        return False
 
 
 def hour_factor(now_local):
@@ -783,7 +824,7 @@ def run():
            CFG["daily_at"], CFG["tz"], CFG["daily_margin"], len(load_proxies()), len(queue), CFG["tz"]))
     if not queue:
         log("WARNING: no working proxy configured (set PROXY_URLS or provide proxies.txt)")
-        notify("no_proxy", "no working proxy configured at startup", cooldown=0)
+        notify("no_proxy", "no proxies at startup, zero rizz — fix PROXY_URLS gang", cooldown=0)
     channels = [
         name for name, on in (
             ("discord", CFG["discord_webhook"]),
@@ -793,16 +834,21 @@ def run():
         ) if on
     ]
     log("notify channels: %s" % (", ".join(channels) or "none configured"))
+    if CFG["boost_plan"]:
+        log("boost plan: base=%s %s start=%s%s"
+            % (NAMES.get(CFG["boost_base"], CFG["boost_base"]),
+               ", ".join("%s:+%d" % (NAMES.get(c, c), g) for c, g in CFG["boost_plan"]),
+               CFG["plan_start"] or "-", (" end=" + CFG["plan_end"]) if CFG["plan_end"] else ""))
     try:
         _ct, _img = fetch_captcha()
         _ans, _conf = solve_captcha(_img)
         log("captcha: local image OCR ready (sample answer=%s confidence=%.2f)" % (_ans or "?", _conf))
         if not _ans:
-            notify("ocr_selftest", "captcha self-test could not solve sample (confidence %.2f)" % _conf, cooldown=0)
+            notify("ocr_selftest", "captcha self-test whiffed (confidence %.2f) — skill issue", cooldown=0)
     except Exception as e:
         log("captcha: startup self-test failed: %s" % e)
-        notify("ocr_selftest", "captcha startup self-test failed: %s" % e, cooldown=0)
-    notify("start", "service started: target=%d (%s), margin=%d, quiet=%s-%s, alerts=%s"
+        notify("ocr_selftest", "captcha self-test crashed out: %s — cooked", cooldown=0)
+    notify("start", "votes-up is awake ☕ target=%d (%s), margin=%d, quiet=%s-%s, alerts=%s — we're so back"
            % (target, NAMES.get(target, "?"), CFG["margin"], CFG["quiet_start"], CFG["quiet_end"],
               ",".join(channels) or "none"), cooldown=0)
     snapshots = []
@@ -838,7 +884,7 @@ def run():
             answer, conf = solve_captcha(img)
             if not answer:
                 log("captcha OCR failed (confidence %.2f) — retrying" % conf)
-                notify("ocr_fail", "captcha OCR failed (confidence %.2f) — retrying with a fresh one" % conf)
+                notify("ocr_fail", "captcha OCR whiffed (confidence %.2f) — rerolling, skill issue" % conf)
                 continue
             try:
                 code, d = api_post_vote(participant, token, proxy=proxy,
@@ -858,7 +904,7 @@ def run():
             if code_s == "captcha":
                 log("captcha rejected (answer %s, confidence %.2f) — retrying with a fresh one"
                     % (answer, conf))
-                notify("captcha_reject", "captcha rejected (answer %s, confidence %.2f) — retrying"
+                notify("captcha_reject", "site ratio'd our captcha (answer %s, conf %.2f) — new token, we move"
                        % (answer, conf))
                 continue
             if code_s == "ip_limit":
@@ -886,10 +932,10 @@ def run():
         save_json(path("state.json"), state)
         if os.environ.get("CLOSED_MODE", "idle").strip().lower() == "exit":
             log("voting is closed — service finished (exit 0)")
-            notify("closed", "voting is closed — service finished (exit 0)", cooldown=0)
+            notify("closed", "poll closed — gg, we're out (exit 0), touch grass", cooldown=0)
             return 0
         log("voting is closed — voting stopped, idle keep-alive (CLOSED_MODE=idle)")
-        notify("closed", "voting is closed — voting stopped, idle keep-alive", cooldown=0)
+        notify("closed", "poll closed — gg, voting stopped, chilling keep-alive", cooldown=0)
         while True:
             beat()
             if stop_requested():
@@ -902,10 +948,13 @@ def run():
     dip_active = False
     gap_low = False
     site_down = False
+    plan_sig = "%d|%s" % (CFG["boost_base"], ",".join("%d:%d" % p for p in CFG["boost_plan"]))
+    plan_done = bool(CFG["boost_plan"]) and state.get("plan_done") == plan_sig
+    plan_announced = False
     while True:
         if stop_requested():
             log("stop requested")
-            notify("stop", "stop requested — service exiting", cooldown=0)
+            notify("stop", "stop requested — logging off", cooldown=0)
             return 0
         beat()
         tz = ZoneInfo(CFG["tz"])
@@ -919,7 +968,7 @@ def run():
         if in_quiet(now_local):
             if not quiet_active:
                 quiet_active = True
-                msg = "quiet hours %s-%s: voting paused until %s" % (
+                msg = "quiet hours %s-%s: brainrot hours — clocking out til %s 😴" % (
                     CFG["quiet_start"], CFG["quiet_end"], CFG["quiet_end"])
                 log(msg)
                 notify("quiet", msg, cooldown=0)
@@ -929,27 +978,27 @@ def run():
                 return finish_closed()
             if w == "stop":
                 log("stop requested")
-                notify("stop", "stop requested — service exiting", cooldown=0)
+                notify("stop", "stop requested — logging off", cooldown=0)
                 return 0
             continue
         if quiet_active:
             quiet_active = False
             log("quiet hours over — resuming voting")
-            notify("quiet", "quiet hours over — resuming voting", cooldown=0)
+            notify("quiet", "quiet hours over — morning gang, we're voting again", cooldown=0)
 
         try:
             d = api_get("results")
             if site_down:
                 site_down = False
                 log("site reachable again")
-                notify("site_up", "site reachable again — resuming", cooldown=0)
+                notify("site_up", "site is back — we're so back", cooldown=0)
         except Exception as e:
             log("site unreachable: %s — retrying" % e)
             if not site_down:
                 site_down = True
-            notify("site_down", "site unreachable: %s" % e, cooldown=180)
+            notify("site_down", "site ate a fat L: %s — retrying" % e, cooldown=180)
             if wait(10) == "stop":
-                notify("stop", "stop requested — service exiting", cooldown=0)
+                notify("stop", "stop requested — logging off", cooldown=0)
                 return 0
             continue
         if not d.get("open", True):
@@ -994,7 +1043,7 @@ def run():
             want = CFG["dip_lead"]
             if not dip_active:
                 dip_active = True
-                msg = ("dip window started: pushing %s over %s (rival lead %+d, want +%d)"
+                msg = ("dip window: giving %s the aux cord to mog %s (lead %+d, want +%d) — for the plot"
                        % (NAMES.get(cand, cand), NAMES.get(target, target), lead, want))
                 log(msg)
                 notify("dip", msg, cooldown=0)
@@ -1007,7 +1056,7 @@ def run():
                     return finish_closed()
                 if w == "stop":
                     log("stop requested")
-                    notify("stop", "stop requested — service exiting", cooldown=0)
+                    notify("stop", "stop requested — logging off", cooldown=0)
                     return 0
                 continue
             sleep_after = random.uniform(10, 26) * hour_factor(now_local)
@@ -1017,21 +1066,67 @@ def run():
         else:
             if dip_active:
                 dip_active = False
-                msg = "dip window ended — reclaiming lead for %s" % NAMES.get(target, target)
+                msg = "dip over — time to mog %s back, no cap" % NAMES.get(target, target)
                 log(msg)
                 notify("dip", msg, cooldown=0)
             cand = target
-            if gap >= want_margin:
+            boost_cand = None
+            if CFG["boost_plan"] and not plan_done and plan_active(now_local):
+                base_count = counts.get(str(CFG["boost_base"]), 0)
+                deficits = []
+                for pc, pg in CFG["boost_plan"]:
+                    floor = base_count + pg
+                    have = counts.get(str(pc), 0)
+                    if have < floor:
+                        deficits.append((floor - have, pc, floor))
+                if deficits:
+                    if not plan_announced:
+                        plan_announced = True
+                        parts = ["%s to %d" % (NAMES.get(pc, pc), base_count + pg)
+                                 for pc, pg in CFG["boost_plan"]]
+                        msg = ("rank reset unlocked: boosting %s — %s is cooked, ratio bozo, lock in"
+                               % (", ".join(parts), NAMES.get(CFG["boost_base"], CFG["boost_base"])))
+                        log(msg)
+                        notify("plan_start", msg, cooldown=0)
+                    deficits.sort(reverse=True)
+                    boost_cand = deficits[0][1]
+                else:
+                    plan_done = True
+                    state["plan_done"] = plan_sig
+                    save_json(path("state.json"), state)
+                    order = sorted(((counts.get(str(k), 0), int(k)) for k in counts),
+                                   reverse=True)[:4]
+                    top_txt = ", ".join("#%d %s %d" % (i + 1, NAMES.get(k, k), v)
+                                        for i, (v, k) in enumerate(order))
+                    msg = ("rank mogged: %s — %s got ratio'd bozo, W 💀"
+                           % (top_txt, NAMES.get(CFG["boost_base"], CFG["boost_base"])))
+                    log(msg)
+                    notify("plan_done", msg, cooldown=0)
+            if boost_cand is not None:
+                if gap >= want_margin and daily_due:
+                    state["last_daily"] = today
+                    save_json(path("state.json"), state)
+                    log("daily %s check: ahead by %d (target=%d, best other=%d) — OK"
+                        % (today, gap, cur, top_other))
+                    notify("daily_ok", "daily check: ahead by %d — W, no cap" % gap, cooldown=0)
+                if gap < want_margin:
+                    cand = target
+                    sleep_after = random.uniform(8, 18) * min(hour_factor(now_local), 1.6)
+                    log("rank plan guard: gap %d < %d — keeping %s on top"
+                        % (gap, want_margin, NAMES.get(target, target)))
+                else:
+                    cand = boost_cand
+                    sleep_after = random.uniform(9, 22) * hour_factor(now_local)
+            elif gap >= want_margin:
                 if daily_due:
                     state["last_daily"] = today
                     save_json(path("state.json"), state)
                     log("daily %s check: ahead by %d (target=%d, best other=%d) — OK"
                         % (today, gap, cur, top_other))
-                    notify("daily_ok", "daily %s check: ahead by %d (target=%d, best other=%d) — OK"
-                           % (today, gap, cur, top_other), cooldown=0)
+                    notify("daily_ok", "daily check: ahead by %d — W, no cap" % gap, cooldown=0)
                 if gap_low:
                     gap_low = False
-                    notify("gap", "back ahead by %d (target=%d, best other=%d)"
+                    notify("gap", "back ahead by %d (target=%d, best other=%d) — ratio secured, bozo"
                            % (gap, cur, top_other), cooldown=0)
                 safe = (gap - CFG["low"]) / max(rival_rate, 0.01) * 0.35
                 sl = min(CFG["poll_max"], max(CFG["poll_min"], safe)) * random.uniform(0.8, 1.2)
@@ -1048,23 +1143,24 @@ def run():
                     return finish_closed()
                 if w == "stop":
                     log("stop requested")
-                    notify("stop", "stop requested — service exiting", cooldown=0)
+                    notify("stop", "stop requested — logging off", cooldown=0)
                     return 0
                 continue
-            if daily_due:
-                notify("daily_topup", "daily %s check: ahead by %d — building toward +%d"
-                       % (today, gap, CFG["daily_margin"]), cooldown=600)
-
-            # top-up needed; slower organic trickle with daytime pacing
-            if gap < CFG["low"]:
-                if not gap_low:
-                    gap_low = True
-                    notify("gap", "gap dropped to %d (target=%d, best other=%d) — topping up"
-                           % (gap, cur, top_other), cooldown=0)
-                sleep_after = random.uniform(8, 18) * min(hour_factor(now_local), 1.6)
-                log("gap only %d (target=%d, best other=%d) — topping up" % (gap, cur, top_other))
             else:
-                sleep_after = random.uniform(15, 35) * hour_factor(now_local)
+                if daily_due:
+                    notify("daily_topup", "daily %s check: ahead by %d — locking in toward +%d, no cap"
+                           % (today, gap, CFG["daily_margin"]), cooldown=600)
+
+                # top-up needed; slower organic trickle with daytime pacing
+                if gap < CFG["low"]:
+                    if not gap_low:
+                        gap_low = True
+                        notify("gap", "gap dropped to %d (target=%d, best other=%d) — target getting ratio'd, boosting rn"
+                               % (gap, cur, top_other), cooldown=0)
+                    sleep_after = random.uniform(8, 18) * min(hour_factor(now_local), 1.6)
+                    log("gap only %d (target=%d, best other=%d) — topping up" % (gap, cur, top_other))
+                else:
+                    sleep_after = random.uniform(15, 35) * hour_factor(now_local)
 
         if random.random() < 0.05:
             extra = random.uniform(45, 150)
@@ -1099,9 +1195,9 @@ def run():
                 proxy = next_proxy()
         if proxy is None:
             log("no usable proxy — waiting for one to appear")
-            notify("no_proxy", "no usable proxy — waiting for one to appear", cooldown=600)
+            notify("no_proxy", "proxy pool dry, no proxies no rizz — waiting for one to appear", cooldown=600)
             if wait(15) == "stop":
-                notify("stop", "stop requested — service exiting", cooldown=0)
+                notify("stop", "stop requested — logging off", cooldown=0)
                 return 0
             if os.path.exists(path("STOP")):
                 return 0
@@ -1115,7 +1211,7 @@ def run():
             backup_loaded = False
             requeue(proxy)
             if prev_fail:
-                notify("vote_recovered", "voting recovered after %d failed attempts" % prev_fail,
+                notify("vote_recovered", "we're so back — voting recovered after %d Ls" % prev_fail,
                        cooldown=0)
             if cand == target:
                 cast_target += 1
@@ -1124,17 +1220,26 @@ def run():
                     % (cast_target, NAMES.get(target, target), counts.get(str(target), 0),
                        max(v for k, v in counts.items() if int(k) != target)))
             else:
-                state["dip_votes"] = state.get("dip_votes", 0) + 1
-                cv = counts.get(str(cand), 0)
-                tv = counts.get(str(target), 0)
-                log("dip vote #%d for %s: %d votes (target %d, rival lead %+d)"
-                    % (state["dip_votes"], NAMES.get(cand, cand), cv, tv, cv - tv))
-                # natural trickle for our candidate even while dipping
-                if random.random() < 0.12:
-                    s3, d3 = vote_with(target, proxy)
-                    if s3 == "ok":
-                        counts = d3.get("counts", counts)
-                        log("  + organic vote for %s" % NAMES.get(target, target))
+                if dip:
+                    state["dip_votes"] = state.get("dip_votes", 0) + 1
+                    cv = counts.get(str(cand), 0)
+                    tv = counts.get(str(target), 0)
+                    log("dip vote #%d for %s: %d votes (target %d, rival lead %+d)"
+                        % (state["dip_votes"], NAMES.get(cand, cand), cv, tv, cv - tv))
+                    # natural trickle for our candidate even while dipping
+                    if random.random() < 0.12:
+                        s3, d3 = vote_with(target, proxy)
+                        if s3 == "ok":
+                            counts = d3.get("counts", counts)
+                            log("  + organic vote for %s" % NAMES.get(target, target))
+                else:
+                    state["boost_votes"] = state.get("boost_votes", 0) + 1
+                    cv = counts.get(str(cand), 0)
+                    tv = counts.get(str(target), 0)
+                    log("boost vote #%d for %s: %d votes (target %d, %s %d)"
+                        % (state["boost_votes"], NAMES.get(cand, cand), cv, tv,
+                           NAMES.get(CFG["boost_base"], CFG["boost_base"]),
+                           counts.get(str(CFG["boost_base"]), 0)))
             cur_t = counts.get(str(target), 0)
             best_t = max(v for k, v in counts.items() if int(k) != target)
             chance = CFG["other_chance"] * (1.0 if cur_t >= best_t else 0.2)
@@ -1159,7 +1264,7 @@ def run():
             consecutive_fail += 1
             log("vote attempt failed (%s)%s" % (status, " via proxy" if proxy else ""))
             if consecutive_fail >= 3:
-                notify("vote_fail", "%d consecutive vote failures (last: %s)"
+                notify("vote_fail", "%d Ls in a row (last: %s) — this is so cooked, investigating"
                        % (consecutive_fail, status), cooldown=180)
             if consecutive_fail >= 5 and not backup_loaded:
                 backup_loaded = True
@@ -1167,7 +1272,7 @@ def run():
                 if fb:
                     alive = set(validate_pool(fb, timeout=5))
                     log("primary failing — backup proxies alive: %d/%d" % (len(alive), len(fb)))
-                    notify("backup", "primary failing — loaded %d/%d backup proxies"
+                    notify("backup", "primary proxies cooked — called in %d/%d backup goons"
                            % (len(alive), len(fb)), cooldown=0)
                     queue.extend([p for p in fb if p in alive])
             if consecutive_fail >= 10:
@@ -1179,12 +1284,12 @@ def run():
                 save_json(path("used_proxies.json"), used)
                 queue[:] = [p for p in queue if p in alive or is_rotating(p)]
                 log("revalidated queue: %d alive" % len(queue))
-                notify("revalidate", "revalidated proxy queue: %d alive" % len(queue), cooldown=60)
+                notify("revalidate", "proxy audit: %d still valid, the rest got ratio'd" % len(queue), cooldown=60)
 
         w = wait(sleep_after)
         if w == "stop":
             log("stop requested")
-            notify("stop", "stop requested — service exiting", cooldown=0)
+            notify("stop", "stop requested — logging off", cooldown=0)
             return 0
 
 

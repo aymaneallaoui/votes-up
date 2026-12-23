@@ -51,6 +51,9 @@ Copy `env.example` and set the values (or set them in Coolify → Environment Va
 | `DIP_HOURS` | `4` | Dip window length ending at `DIP_END` |
 | `DIP_LEAD` | `10` | How far the runner-up leads during the dip |
 | `QUIET_START` / `QUIET_END` | `02:00` / `10:00` | No-vote window in `APP_TZ` (empty to disable, wrap-around supported) |
+| `PLAN_START` / `PLAN_END` | — | Window for the ranking boost plan (`APP_TZ`) |
+| `BOOST_BASE` | `3` | Candidate whose count anchors the boost floors |
+| `BOOST_PLAN` | — | `cand:gap_over_base` list, e.g. `2:200,8:120` makes final order TARGET > 2 > 8 > 3 |
 | `DISCORD_WEBHOOK` | — | Discord webhook URL for alerts |
 | `NOTIFY_WEBHOOK` | — | Generic JSON webhook for alerts (`text`/`content`/`message`) |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Telegram alerts |
