@@ -1109,9 +1109,20 @@ def run():
                     log("daily %s check: ahead by %d (target=%d, best other=%d) — OK"
                         % (today, gap, cur, top_other))
                     notify("daily_ok", "daily check: ahead by %d — W, no cap" % gap, cooldown=0)
+                if gap >= want_margin and gap_low:
+                    gap_low = False
+                    notify("gap", "we're back on top by %d (target=%d, best other=%d) — ratio secured, bozo"
+                           % (gap, cur, top_other), cooldown=0)
                 if gap < want_margin:
                     cand = target
-                    sleep_after = random.uniform(8, 18) * min(hour_factor(now_local), 1.6)
+                    if gap < 0:
+                        if not gap_low:
+                            gap_low = True
+                            notify("gap", "🚨 %s just lost #1, gap %d (best other %d) — catching up rn"
+                                   % (NAMES.get(target, target), gap, top_other), cooldown=0)
+                        sleep_after = random.uniform(6, 12)
+                    else:
+                        sleep_after = random.uniform(8, 18) * min(hour_factor(now_local), 1.6)
                     log("rank plan guard: gap %d < %d — keeping %s on top"
                         % (gap, want_margin, NAMES.get(target, target)))
                 else:
@@ -1162,7 +1173,7 @@ def run():
                 else:
                     sleep_after = random.uniform(15, 35) * hour_factor(now_local)
 
-        if random.random() < 0.05:
+        if gap >= 0 and random.random() < 0.05:
             extra = random.uniform(45, 150)
             sleep_after += extra
             log("taking a short realistic break (%.0fs)" % extra)
