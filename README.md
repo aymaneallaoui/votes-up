@@ -12,6 +12,9 @@ Runs unattended on Coolify / Docker:
 - as soon as the site closes voting (`open=false`) it stops voting and stays alive idle (`CLOSED_MODE=idle`) or exits 0 (`CLOSED_MODE=exit`)
 - touches `/data/heartbeat` so Docker/Coolify healthchecks stay green
 - adds realistic secondary votes to other candidates (never the runner-up) and paces votes with jitter
+- quiet hours (default 02:00–10:00 local): no votes at night, keeps watching and resumes at 10:00
+- human-like day curve (slower mornings/late nights, faster evenings) plus occasional short breaks
+- sends alerts on Discord/webhook/Telegram/ntfy for failures and operator decisions (gap low/recovered, daily check, dip window, quiet hours, proxy/captcha/site incidents)
 
 ## How the poll works (reverse engineered live)
 
@@ -47,6 +50,12 @@ Copy `env.example` and set the values (or set them in Coolify → Environment Va
 | `DIP_END` | — (off) | End of the realism dip, ISO local time (e.g. `2026-12-26T23:00`) |
 | `DIP_HOURS` | `4` | Dip window length ending at `DIP_END` |
 | `DIP_LEAD` | `10` | How far the runner-up leads during the dip |
+| `QUIET_START` / `QUIET_END` | `02:00` / `10:00` | No-vote window in `APP_TZ` (empty to disable, wrap-around supported) |
+| `DISCORD_WEBHOOK` | — | Discord webhook URL for alerts |
+| `NOTIFY_WEBHOOK` | — | Generic JSON webhook for alerts (`text`/`content`/`message`) |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Telegram alerts |
+| `NTFY_TOPIC` | — | ntfy topic for push alerts (optional `NTFY_SERVER`) |
+| `NOTIFY_COOLDOWN` | `300` | Throttle seconds for repeated identical alerts |
 | `CLOSED_MODE` | `idle` | `idle` = stop voting and stay alive; `exit` = exit 0 |
 | `DATA_DIR` | `/data` (Docker) | State, heartbeat, logs |
 
