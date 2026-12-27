@@ -11,8 +11,10 @@ Runs as a long-lived guard service:
 import argparse
 import base64
 import concurrent.futures as cf
+import html as html_lib
 import json
 import os
+from queue import Queue, Empty
 import random
 import re
 import secrets
@@ -22,6 +24,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from datetime import datetime, timedelta
@@ -327,6 +330,13 @@ def load_cfg():
         "plan_end": os.environ.get("PLAN_END", "").strip(),
         "boost_base": env_num("BOOST_BASE", 3),
         "boost_plan": parse_plan(os.environ.get("BOOST_PLAN", "")),
+        "captcha_key": (os.environ.get("CAPTCHA_API_KEY") or "").strip(),
+        "captcha_provider": (os.environ.get("CAPTCHA_PROVIDER") or "").strip().lower(),
+        "captcha_workers": env_num("CAPTCHA_WORKERS", 3),
+        "turnstile_action": os.environ.get("TURNSTILE_ACTION", "vote"),
+        "recaptcha_action": os.environ.get("RECAPTCHA_ACTION", "vote"),
+        "turnstile_sitekey": "",
+        "recaptcha_sitekey": "",
         "tz": os.environ.get("APP_TZ") or os.environ.get("TZ") or "Africa/Casablanca",
         "proxy_urls": os.environ.get("PROXY_URLS") or os.environ.get("PROXY_URL") or "",
         "timeout": env_num("HTTP_TIMEOUT", 10, float),
@@ -679,8 +689,148 @@ def fetch_captcha(proxy=None):
     return d.get("token", ""), d.get("img", "")
 
 
-def api_post_vote(participant, token, proxy=None, timeout=None, captcha_token="", captcha_answer=""):
+DEFAULT_TURNSTILE_SITEKEY = "0x4AAAAAAG8k2UwSeIiMbiqV"
+DEFAULT_RECAPTCHA_SITEKEY = "6Ld6v1AuAAAAAP7NZ7E6ZPUeYw4jMRuKsHEjfhba"
+
+
+def fetch_sitekeys():
+    ts, rc = "", ""
+    try:
+        req = urllib.request.Request(PAGE, headers=headers())
+        with opener().open(req, timeout=15) as r:
+            txt = html_lib.unescape(r.read().decode("utf-8", "replace"))
+        m = re.search(r'"turnstile"\s*:\s*"([^"]+)"', txt)
+        if m:
+            ts = m.group(1)
+        m = re.search(r'"recaptcha"\s*:\s*"([^"]+)"', txt)
+        if m:
+            rc = m.group(1)
+    except Exception:
+        pass
+    return ts or DEFAULT_TURNSTILE_SITEKEY, rc or DEFAULT_RECAPTCHA_SITEKEY
+
+
+def http_json(url, payload, timeout=25, form=False):
+    if form:
+        body = urllib.parse.urlencode(payload).encode()
+        ctype = "application/x-www-form-urlencoded"
+    else:
+        body = json.dumps(payload).encode()
+        ctype = "application/json"
+    req = urllib.request.Request(
+        url, data=body, headers={"Content-Type": ctype, "User-Agent": random.choice(UAS)}
+    )
+    with opener().open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _provider():
+    key = CFG.get("captcha_key", "")
+    return CFG.get("captcha_provider") or ("capsolver" if key.startswith("CAP-") else "2captcha")
+
+
+def _capsolver_task(key, task, deadline):
+    try:
+        r = http_json("https://api.capsolver.com/createTask", {"clientKey": key, "task": task})
+        if r.get("errorId"):
+            log("capsolver createTask %s error: %s" % (task.get("type"), r.get("errorDescription")))
+            return ""
+        tid = r.get("taskId")
+        while time.time() < deadline:
+            time.sleep(2)
+            s = http_json("https://api.capsolver.com/getTaskResult", {"clientKey": key, "taskId": tid})
+            if s.get("status") == "ready":
+                sol = s.get("solution") or {}
+                return sol.get("token") or sol.get("gRecaptchaResponse") or sol.get("recaptchaResponse") or ""
+            if s.get("errorId"):
+                log("capsolver getTaskResult %s error: %s" % (task.get("type"), s.get("errorDescription")))
+                return ""
+    except Exception as e:
+        log("capsolver exception (%s): %s" % (task.get("type"), e))
+    return ""
+
+
+def solve_turnstile(sitekey=None, action=None):
+    key = CFG.get("captcha_key", "")
+    if not key:
+        return ""
+    sitekey = sitekey or CFG.get("turnstile_sitekey") or DEFAULT_TURNSTILE_SITEKEY
+    action = action or CFG.get("turnstile_action", "vote")
+    deadline = time.time() + 120
+    if _provider() == "capsolver":
+        task = {
+            "type": "AntiTurnstileTaskProxyLess",
+            "websiteURL": PAGE,
+            "websiteKey": sitekey,
+            "metadata": {"action": action},
+        }
+        return _capsolver_task(key, task, deadline)
+    try:
+        r = http_json("https://2captcha.com/in.php", {
+            "method": "turnstile", "key": key, "sitekey": sitekey,
+            "pageurl": PAGE, "action": action, "json": 1,
+        }, form=True)
+        if str(r.get("status")) != "1":
+            log("2captcha turnstile in.php error: %s" % r.get("request"))
+            return ""
+        rid = r.get("request")
+        while time.time() < deadline:
+            time.sleep(5)
+            s = http_json("https://2captcha.com/res.php?key=%s&action=get&id=%s&json=1" % (key, rid), {})
+            if str(s.get("status")) == "1":
+                return s.get("request", "")
+            if s.get("request") not in ("CAPCHA_NOT_READY",):
+                log("2captcha turnstile res.php: %s" % s.get("request"))
+                return ""
+    except Exception as e:
+        log("2captcha turnstile exception: %s" % e)
+    return ""
+
+
+def solve_recaptcha(sitekey=None, action=None):
+    key = CFG.get("captcha_key", "")
+    if not key:
+        return ""
+    sitekey = sitekey or CFG.get("recaptcha_sitekey") or DEFAULT_RECAPTCHA_SITEKEY
+    action = action or CFG.get("recaptcha_action", "vote")
+    deadline = time.time() + 120
+    if _provider() == "capsolver":
+        task = {
+            "type": "ReCaptchaV3TaskProxyLess",
+            "websiteURL": PAGE,
+            "websiteKey": sitekey,
+            "pageAction": action,
+        }
+        return _capsolver_task(key, task, deadline)
+    try:
+        r = http_json("https://2captcha.com/in.php", {
+            "method": "userrecaptcha", "key": key, "googlekey": sitekey,
+            "pageurl": PAGE, "version": "v3", "action": action, "json": 1,
+        }, form=True)
+        if str(r.get("status")) != "1":
+            log("2captcha recaptcha in.php error: %s" % r.get("request"))
+            return ""
+        rid = r.get("request")
+        while time.time() < deadline:
+            time.sleep(5)
+            s = http_json("https://2captcha.com/res.php?key=%s&action=get&id=%s&json=1" % (key, rid), {})
+            if str(s.get("status")) == "1":
+                return s.get("request", "")
+            if s.get("request") not in ("CAPCHA_NOT_READY",):
+                log("2captcha recaptcha res.php: %s" % s.get("request"))
+                return ""
+    except Exception as e:
+        log("2captcha recaptcha exception: %s" % e)
+    return ""
+
+
+def api_post_vote(participant, token, proxy=None, timeout=None, captcha_token="", captcha_answer="",
+                  turnstile="", recaptcha=""):
     payload = {"participant": participant, "token": token}
+    if turnstile:
+        payload["turnstile"] = turnstile
+    if recaptcha:
+        payload["recaptcha"] = recaptcha
     if captcha_token:
         payload["captcha_token"] = captcha_token
         payload["captcha_answer"] = captcha_answer
@@ -839,15 +989,62 @@ def run():
             % (NAMES.get(CFG["boost_base"], CFG["boost_base"]),
                ", ".join("%s:+%d" % (NAMES.get(c, c), g) for c, g in CFG["boost_plan"]),
                CFG["plan_start"] or "-", (" end=" + CFG["plan_end"]) if CFG["plan_end"] else ""))
-    try:
-        _ct, _img = fetch_captcha()
-        _ans, _conf = solve_captcha(_img)
-        log("captcha: local image OCR ready (sample answer=%s confidence=%.2f)" % (_ans or "?", _conf))
-        if not _ans:
-            notify("ocr_selftest", "captcha self-test whiffed (confidence %.2f) — skill issue", cooldown=0)
-    except Exception as e:
-        log("captcha: startup self-test failed: %s" % e)
-        notify("ocr_selftest", "captcha self-test crashed out: %s — cooked", cooldown=0)
+    token_q = Queue()
+    recaptcha_q = Queue()
+    pool_stop = threading.Event()
+    if CFG["captcha_key"]:
+        CFG["turnstile_sitekey"], CFG["recaptcha_sitekey"] = fetch_sitekeys()
+        log("captcha solver: provider=%s turnstile=%s recaptcha=%s workers=%d"
+            % (_provider(), CFG["turnstile_sitekey"], CFG["recaptcha_sitekey"], CFG["captcha_workers"]))
+
+        def solver_worker():
+            while not pool_stop.is_set():
+                did = False
+                if token_q.qsize() < 3:
+                    t = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
+                    if t:
+                        token_q.put((t, time.time()))
+                        did = True
+                if recaptcha_q.qsize() < 3:
+                    t = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
+                    if t:
+                        recaptcha_q.put((t, time.time()))
+                        did = True
+                if not did:
+                    time.sleep(2)
+
+        for _ in range(max(1, CFG["captcha_workers"])):
+            threading.Thread(target=solver_worker, daemon=True).start()
+
+        def self_test():
+            t0 = time.time()
+            ts = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
+            log("captcha self-test: turnstile=%s (%.1fs)" % ("ok" if ts else "FAIL", time.time() - t0))
+            if ts:
+                token_q.put((ts, time.time()))
+            t0 = time.time()
+            rc = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
+            log("captcha self-test: recaptcha=%s (%.1fs)" % ("ok" if rc else "FAIL", time.time() - t0))
+            if rc:
+                recaptcha_q.put((rc, time.time()))
+            if not ts or not rc:
+                notify("captcha_solve", "captcha self-test failed: turnstile=%s recaptcha=%s — cooked"
+                       % ("ok" if ts else "FAIL", "ok" if rc else "FAIL"), cooldown=0)
+
+        threading.Thread(target=self_test, daemon=True).start()
+    else:
+        log("WARNING: CAPTCHA_API_KEY not set — votes will fail while site requires captcha")
+        notify("captcha_solve", "CAPTCHA_API_KEY missing — can't solve captcha, zero rizz", cooldown=0)
+
+    def take_token(q, solver, *args):
+        while True:
+            try:
+                t, ts = q.get_nowait()
+            except Empty:
+                break
+            if time.time() - ts < 90:
+                return t
+        return solver(*args) or ""
     notify("start", "votes-up is awake ☕ target=%d (%s), margin=%d, quiet=%s-%s, alerts=%s — we're so back"
            % (target, NAMES.get(target, "?"), CFG["margin"], CFG["quiet_start"], CFG["quiet_end"],
               ",".join(channels) or "none"), cooldown=0)
@@ -876,19 +1073,22 @@ def run():
     def do_vote(participant, proxy):
         for _ in range(3):
             token = secrets.token_hex(16)
-            try:
-                ctoken, img = fetch_captcha(proxy)
-            except Exception as e:
-                log("captcha fetch failed: %s" % e)
-                return "net", None
-            answer, conf = solve_captcha(img)
-            if not answer:
-                log("captcha OCR failed (confidence %.2f) — retrying" % conf)
-                notify("ocr_fail", "captcha OCR whiffed (confidence %.2f) — rerolling, skill issue" % conf)
+            if CFG["captcha_key"]:
+                ts_token = take_token(token_q, solve_turnstile,
+                                      CFG["turnstile_sitekey"], CFG["turnstile_action"])
+                rc_token = take_token(recaptcha_q, solve_recaptcha,
+                                      CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
+            else:
+                ts_token, rc_token = "", ""
+            if not ts_token or not rc_token:
+                log("captcha solve failed (turnstile=%s recaptcha=%s) — retrying"
+                    % ("ok" if ts_token else "FAIL", "ok" if rc_token else "FAIL"))
+                notify("captcha_solve", "captcha solve failed (turnstile=%s recaptcha=%s) — rerolling"
+                       % ("ok" if ts_token else "FAIL", "ok" if rc_token else "FAIL"))
                 continue
             try:
                 code, d = api_post_vote(participant, token, proxy=proxy,
-                                        captcha_token=ctoken, captcha_answer=answer)
+                                        turnstile=ts_token, recaptcha=rc_token)
             except Exception:
                 if proxy:
                     used.setdefault(proxy, {}).setdefault("_err", 0)
@@ -902,10 +1102,8 @@ def run():
             if code_s == "already_voted":
                 continue
             if code_s == "captcha":
-                log("captcha rejected (answer %s, confidence %.2f) — retrying with a fresh one"
-                    % (answer, conf))
-                notify("captcha_reject", "site ratio'd our captcha (answer %s, conf %.2f) — new token, we move"
-                       % (answer, conf))
+                log("captcha rejected — retrying with fresh tokens")
+                notify("captcha_reject", "site ratio'd our captcha tokens — rerolling, we move")
                 continue
             if code_s == "ip_limit":
                 return "ip_limit", d
