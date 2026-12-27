@@ -8,7 +8,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata xvfb xauth fonts-dejavu-core libatomic1 \
+    && apt-get install -y --no-install-recommends tzdata xvfb xauth x11-xkb-utils xkb-data fonts-dejavu-core libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir playwright==1.66.1 \
     && playwright install --with-deps chromium \
@@ -21,4 +21,4 @@ COPY vote.py proxies.free.txt /app/
 USER votes
 VOLUME ["/data"]
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 CMD ["python3", "vote.py", "health"]
-CMD ["xvfb-run", "-a", "-s", "-screen 0 1280x900x24", "python3", "vote.py", "run"]
+CMD ["python3", "vote.py", "run"]

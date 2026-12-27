@@ -20,6 +20,7 @@ import re
 import secrets
 import signal
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -1109,8 +1110,36 @@ def wait(seconds, check_closed=False):
     return "ok"
 
 
+def ensure_display():
+    if os.environ.get("DISPLAY"):
+        return
+    try:
+        os.makedirs("/tmp/.X11-unix", exist_ok=True)
+        os.chmod("/tmp/.X11-unix", 0o1777)
+    except OSError:
+        pass
+    logpath = "/tmp/xvfb-votes.log"
+    try:
+        out = open(logpath, "wb")
+        proc = subprocess.Popen(
+            ["Xvfb", ":99", "-screen", "0", "1280x900x24", "-nolisten", "tcp"],
+            stdout=out, stderr=subprocess.STDOUT,
+        )
+        time.sleep(1.5)
+        if proc.poll() is not None:
+            try:
+                msg = open(logpath, "rb").read().decode("utf-8", "replace")
+            except OSError:
+                msg = ""
+            print("xvfb failed: %s" % msg[:800], flush=True)
+        os.environ["DISPLAY"] = ":99"
+    except Exception as e:
+        print("xvfb start error: %s" % e, flush=True)
+
+
 def run():
     global CFG
+    ensure_display()
     CFG = load_cfg()
     target = CFG["target"]
     os.path.exists(path("STOP")) and os.remove(path("STOP"))
