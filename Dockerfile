@@ -8,7 +8,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata xvfb xauth fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends tzdata xvfb xauth fonts-dejavu-core libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir playwright==1.66.1 \
     && playwright install --with-deps chromium \
