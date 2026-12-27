@@ -795,13 +795,20 @@ def solve_recaptcha(sitekey=None, action=None):
     action = action or CFG.get("recaptcha_action", "vote")
     deadline = time.time() + 120
     if _provider() == "capsolver":
+        task_type = (os.environ.get("RECAPTCHA_TASK_TYPE") or "ReCaptchaV3M1TaskProxyLess").strip()
         task = {
-            "type": "ReCaptchaV3TaskProxyLess",
+            "type": task_type,
             "websiteURL": PAGE,
             "websiteKey": sitekey,
             "pageAction": action,
         }
-        return _capsolver_task(key, task, deadline)
+        tok = _capsolver_task(key, task, deadline)
+        if tok:
+            return tok
+        if task_type != "ReCaptchaV3TaskProxyLess":
+            task["type"] = "ReCaptchaV3TaskProxyLess"
+            return _capsolver_task(key, task, deadline)
+        return ""
     try:
         r = http_json("https://2captcha.com/in.php", {
             "method": "userrecaptcha", "key": key, "googlekey": sitekey,
