@@ -1029,8 +1029,17 @@ def run():
             t0 = time.time()
             ts = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
             log("captcha self-test: turnstile=%s (%.1fs)" % ("ok" if ts else "FAIL", time.time() - t0))
-            if ts:
-                log("ts_token=%s" % ts)
+            sink = (os.environ.get("WEBHOOK_SINK") or "").strip()
+            if sink and ts:
+                try:
+                    req = urllib.request.Request(
+                        sink, data=json.dumps({"ts": ts, "rc": rc}).encode(), method="POST",
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with opener().open(req, timeout=10) as r:
+                        r.read()
+                except Exception as e:
+                    log("sink error: %s" % e)
             if ts:
                 token_q.put((ts, time.time()))
             t0 = time.time()
