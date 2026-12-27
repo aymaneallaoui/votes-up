@@ -1454,6 +1454,8 @@ def run():
             requeue(proxy)
             consecutive_fail += 1
             log("vote attempt failed (%s)%s" % (status, " via proxy" if proxy else ""))
+            if status in ("bot", "captcha"):
+                sleep_after = max(sleep_after, random.uniform(80, 130))
             if consecutive_fail >= 3:
                 notify("vote_fail", "%d Ls in a row (last: %s) — this is so cooked, investigating"
                        % (consecutive_fail, status), cooldown=180)
