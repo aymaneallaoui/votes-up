@@ -1150,7 +1150,11 @@ def run():
         state["last_daily"] = datetime.now(ZoneInfo(CFG["tz"])).date().isoformat()
         save_json(path("state.json"), state)
     used = load_json(path("used_proxies.json"), {})
-    queue = validate_pool(load_proxies())
+    all_proxies = load_proxies()
+    queue = [p for p in all_proxies if is_rotating(p)]
+    fixed = [p for p in all_proxies if not is_rotating(p)]
+    if fixed:
+        queue.extend(validate_pool(fixed))
     log("service start: target=%d (%s) margin=%d low=%d poll=%g-%gs daily=%s@%s margin=%d proxies=%d alive=%d tz=%s"
         % (target, NAMES.get(target, "?"), CFG["margin"], CFG["low"], CFG["poll_min"], CFG["poll_max"],
            CFG["daily_at"], CFG["tz"], CFG["daily_margin"], len(load_proxies()), len(queue), CFG["tz"]))

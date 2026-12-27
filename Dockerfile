@@ -17,6 +17,8 @@ RUN apt-get update \
     && mkdir -p /data \
     && chown -R votes:votes /data /app
 
+ENV HOME=/data
+
 COPY vote.py proxies.free.txt /app/
 USER votes
 VOLUME ["/data"]
