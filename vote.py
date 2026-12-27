@@ -741,6 +741,8 @@ def _capsolver_task(key, task, deadline):
             s = http_json("https://api.capsolver.com/getTaskResult", {"clientKey": key, "taskId": tid})
             if s.get("status") == "ready":
                 sol = s.get("solution") or {}
+                if os.environ.get("CAPTCHA_DEBUG"):
+                    log("capsolver solution %s keys=%s" % (task.get("type"), ",".join(sorted(sol.keys()))))
                 return sol.get("token") or sol.get("gRecaptchaResponse") or sol.get("recaptchaResponse") or ""
             if s.get("errorId"):
                 log("capsolver getTaskResult %s error: %s" % (task.get("type"), s.get("errorDescription")))
@@ -787,7 +789,7 @@ def solve_turnstile(sitekey=None, action=None):
     return ""
 
 
-def solve_recaptcha(sitekey=None, action=None):
+def solve_recaptcha(sitekey=None, action=None, task_type=None):
     key = CFG.get("captcha_key", "")
     if not key:
         return ""
@@ -795,7 +797,7 @@ def solve_recaptcha(sitekey=None, action=None):
     action = action or CFG.get("recaptcha_action", "vote")
     deadline = time.time() + 120
     if _provider() == "capsolver":
-        task_type = (os.environ.get("RECAPTCHA_TASK_TYPE") or "ReCaptchaV3M1TaskProxyLess").strip()
+        task_type = (task_type or os.environ.get("RECAPTCHA_TASK_TYPE") or "ReCaptchaV3M1TaskProxyLess").strip()
         task = {
             "type": task_type,
             "websiteURL": PAGE,
@@ -1057,6 +1059,16 @@ def run():
                         % (c4, (d4 or {}).get("code"), str((d4 or {}).get("message", ""))[:100]))
                 except Exception as e:
                     log("probe ext_rc error: %s" % e)
+            for idx, tt in enumerate(["ReCaptchaV3TaskProxyLess", "ReCaptchaV3EnterpriseTaskProxyLess",
+                                      "ReCaptchaV3EnterpriseM1TaskProxyLess"]):
+                try:
+                    ts4 = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
+                    rc4 = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"], task_type=tt)
+                    c5, d5 = api_post_vote(15 - idx, secrets.token_hex(16), turnstile=ts4, recaptcha=rc4)
+                    log("probe %s: http=%s code=%s msg=%s"
+                        % (tt, c5, (d5 or {}).get("code"), str((d5 or {}).get("message", ""))[:90]))
+                except Exception as e:
+                    log("probe %s error: %s" % (tt, e))
 
         threading.Thread(target=self_test, daemon=True).start()
     else:
