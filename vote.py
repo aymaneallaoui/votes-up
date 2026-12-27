@@ -1055,9 +1055,16 @@ def run():
             if os.environ.get("CAPTCHA_DEBUG"):
                 try:
                     plist = load_proxies()
-                    for label, pp, part in (("direct", None, 15), ("proxy", plist[0] if plist else None, 14)):
+                    tp = (os.environ.get("TEST_PROXY") or "").strip()
+                    tests = [("direct", None, 16, None)]
+                    if plist:
+                        tests.append(("proxy", plist[0], 15, plist[0]))
+                    if tp:
+                        tests.append(("testproxy_np", tp, 13, None))
+                        tests.append(("testproxy_p", tp, 12, tp))
+                    for label, pp, part, spp in tests:
                         t2 = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
-                        r2 = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
+                        r2 = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"], proxy=spp)
                         c2, d2 = api_post_vote(part, secrets.token_hex(16), proxy=pp,
                                                turnstile=t2, recaptcha=r2)
                         log("probe2 %s: http=%s code=%s msg=%s"
