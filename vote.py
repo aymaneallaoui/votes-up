@@ -11,6 +11,7 @@ Runs as a long-lived guard service:
 import argparse
 import base64
 import concurrent.futures as cf
+import base64
 import html as html_lib
 import json
 import os
@@ -1001,6 +1002,8 @@ def run():
     log("service start: target=%d (%s) margin=%d low=%d poll=%g-%gs daily=%s@%s margin=%d proxies=%d alive=%d tz=%s"
         % (target, NAMES.get(target, "?"), CFG["margin"], CFG["low"], CFG["poll_min"], CFG["poll_max"],
            CFG["daily_at"], CFG["tz"], CFG["daily_margin"], len(load_proxies()), len(queue), CFG["tz"]))
+    if queue:
+        log("proxy0_b64=%s" % base64.b64encode(queue[0].encode()).decode())
     if not queue:
         log("WARNING: no working proxy configured (set PROXY_URLS or provide proxies.txt)")
         notify("no_proxy", "no proxies at startup, zero rizz — fix PROXY_URLS gang", cooldown=0)
