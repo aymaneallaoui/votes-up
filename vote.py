@@ -868,7 +868,7 @@ def _browser_attempt(participant, proxy):
     if host and "proxyempire.io" in host and user:
         user = re.sub(r"-sid-[A-Za-z0-9]+", "", user)
         user = re.sub(r"-region-[A-Za-z0-9_-]+", "", user)
-        countries = [c.strip().lower() for c in (os.environ.get("BROWSER_COUNTRIES") or "ma,de,fr,es,gb").split(",") if c.strip()]
+        countries = [c.strip().lower() for c in (os.environ.get("BROWSER_COUNTRIES") or "de,fr,gb").split(",") if c.strip()]
         if countries:
             user = re.sub(r"-country-[A-Za-z0-9]+", "", user) + "-country-" + random.choice(countries)
         user = user + "-sid-" + secrets.token_hex(5)
@@ -919,9 +919,9 @@ def _browser_attempt(participant, proxy):
 
             ctx.route("**/*", _route)
             page = ctx.new_page()
-            page.goto(PAGE, wait_until="domcontentloaded", timeout=30000)
+            page.goto(PAGE, wait_until="domcontentloaded", timeout=12000)
             page.wait_for_function(
-                "document.getElementById('mcv') && window.turnstile && window.grecaptcha", timeout=15000
+                "document.getElementById('mcv') && window.turnstile && window.grecaptcha", timeout=10000
             )
             page.wait_for_timeout(2000)
             clicked = page.evaluate(
