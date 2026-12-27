@@ -881,7 +881,12 @@ def _browser_attempt(participant, proxy):
     if chrome_path:
         launch_kwargs["executable_path"] = chrome_path
     if host:
-        launch_kwargs["proxy"] = {"server": "http://%s:%d" % (host, port), "username": user, "password": pwd}
+        proxy_cfg = {"server": "http://%s:%d" % (host, port)}
+        if user:
+            proxy_cfg["username"] = user
+        if pwd:
+            proxy_cfg["password"] = pwd
+        launch_kwargs["proxy"] = proxy_cfg
     with sync_playwright() as pw:
         browser = pw.chromium.launch(**launch_kwargs)
         try:
