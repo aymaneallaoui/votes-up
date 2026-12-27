@@ -868,6 +868,9 @@ def _browser_attempt(participant, proxy):
     if host and "proxyempire.io" in host and user:
         user = re.sub(r"-sid-[A-Za-z0-9]+", "", user)
         user = re.sub(r"-region-[A-Za-z0-9_-]+", "", user)
+        countries = [c.strip().lower() for c in (os.environ.get("BROWSER_COUNTRIES") or "ma,de,fr,es,gb").split(",") if c.strip()]
+        if countries:
+            user = re.sub(r"-country-[A-Za-z0-9]+", "", user) + "-country-" + random.choice(countries)
         user = user + "-sid-" + secrets.token_hex(5)
     launch_kwargs = {
         "headless": False,
@@ -890,6 +893,7 @@ def _browser_attempt(participant, proxy):
                 has_touch=True,
                 user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
             )
+            ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>false});")
             page = ctx.new_page()
             page.goto(PAGE, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_function(
@@ -902,26 +906,32 @@ def _browser_attempt(participant, proxy):
             )
             if not clicked:
                 raise RuntimeError("vote button not found")
-            page.wait_for_timeout(2500)
+            page.wait_for_timeout(2000)
             box = page.locator(".mcv-dialog .mcv-captcha").bounding_box()
             ts = ""
-            for _ in range(10):
+            for i in range(14):
                 ts = page.evaluate(
                     "()=>{const i=document.querySelector('.mcv-dialog input[name=\"cf-turnstile-response\"]'); return i?i.value:'';}"
                 )
                 if ts:
                     break
                 if box:
-                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-                page.wait_for_timeout(1400)
+                    dx = box["width"] * (0.25 if i % 2 else 0.5)
+                    page.mouse.click(box["x"] + dx, box["y"] + box["height"] / 2)
+                page.wait_for_timeout(1300)
             if not ts:
                 raise RuntimeError("turnstile timeout")
-            rc = page.evaluate(
-                "async()=>{const cfg=JSON.parse(document.getElementById('mcv').getAttribute('data-cfg'));"
-                "await new Promise(r=>{const w=()=>{if(window.grecaptcha&&window.grecaptcha.ready)r();else setTimeout(w,200);};w();});"
-                "return await new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('rc timeout')),12000);"
-                "window.grecaptcha.ready(()=>{window.grecaptcha.execute(cfg.recaptcha,{action:'vote'}).then(k=>{clearTimeout(t);res(k);},e=>{clearTimeout(t);rej(e);});});});}"
-            )
+            rc = ""
+            for _ in range(2):
+                rc = page.evaluate(
+                    "async()=>{const cfg=JSON.parse(document.getElementById('mcv').getAttribute('data-cfg'));"
+                    "await new Promise(r=>{const w=()=>{if(window.grecaptcha&&window.grecaptcha.ready)r();else setTimeout(w,200);};w();});"
+                    "return await new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('rc timeout')),12000);"
+                    "window.grecaptcha.ready(()=>{window.grecaptcha.execute(cfg.recaptcha,{action:'vote'}).then(k=>{clearTimeout(t);res(k);},e=>{clearTimeout(t);rej(e);});});});}"
+                )
+                if rc and len(rc) > 1000:
+                    break
+                page.wait_for_timeout(900)
             if not rc:
                 raise RuntimeError("recaptcha empty")
             tok = secrets.token_hex(16)
@@ -939,25 +949,26 @@ def _browser_attempt(participant, proxy):
                 pass
 
 
-def browser_vote(participant, proxy, attempts=4):
+def browser_vote(participant, proxy, attempts=2):
+    workers = max(1, min(4, int(os.environ.get("BROWSER_WORKERS", "3"))))
     last_code = ""
-    for i in range(attempts):
-        if i:
-            beat()
-            time.sleep(random.uniform(1.5, 3.0))
+
+    def one(round_no, slot):
         t0 = time.time()
         try:
             code, d = _browser_attempt(participant, proxy)
         except Exception as e:
             msg = str(e).replace("\n", " | ")
-            log("browser vote attempt %d/%d failed: %s"
-                % (i + 1, attempts, msg[-700:]))
-            continue
+            log("browser vote r%d/%d w%d failed: %s"
+                % (round_no, attempts, slot, msg[-300:]))
+            return "error", None
         dt = time.time() - t0
         code_s = (d or {}).get("code") if isinstance(d, dict) else ""
         if code == 200 and "counts" in d and "voted" in d and d.get("voted"):
-            log("browser vote ok in %.1fs (participant=%d)" % (dt, participant))
+            log("browser vote ok in %.1fs (participant=%d, r%d w%d)" % (dt, participant, round_no, slot))
             return "ok", d
+        log("browser vote r%d/%d w%d: http=%s code=%s (%.1fs)"
+            % (round_no, attempts, slot, code, code_s, dt))
         if code_s == "closed":
             return "closed", d
         if code_s == "ip_limit":
@@ -965,12 +976,29 @@ def browser_vote(participant, proxy, attempts=4):
         if code_s == "already_voted":
             return "already", d
         if code_s in ("bot", "captcha"):
-            last_code = code_s
-            log("browser vote attempt %d/%d: %s (%.1fs)" % (i + 1, attempts, code_s, dt))
-            continue
-        log("browser vote attempt %d/%d: http=%s code=%s (%.1fs)" % (i + 1, attempts, code, code_s, dt))
-        if code == 200:
-            return "fail", d
+            return code_s, d
+        return "fail", d
+
+    for rnd in range(1, attempts + 1):
+        if rnd > 1:
+            time.sleep(random.uniform(1.0, 2.0))
+        beat()
+        results = []
+        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(one, rnd, i + 1) for i in range(workers)]
+            for f in cf.as_completed(futs):
+                results.append(f.result())
+        for status, d in results:
+            if status == "ok":
+                return "ok", d
+            if status == "closed":
+                return "closed", d
+            if status == "ip_limit":
+                return "ip_limit", d
+            if status == "already":
+                return "already", d
+            if status in ("bot", "captcha"):
+                last_code = status
     if last_code == "captcha":
         return "captcha", None
     if last_code == "bot":
@@ -1209,7 +1237,7 @@ def run():
 
     def do_vote(participant, proxy):
         if os.environ.get("BROWSER_VOTE", "1") != "0":
-            return browser_vote(participant, proxy, attempts=int(os.environ.get("BROWSER_ATTEMPTS", "4")))
+            return browser_vote(participant, proxy, attempts=int(os.environ.get("BROWSER_ATTEMPTS", "2")))
         token = secrets.token_hex(16)
         if CFG["captcha_key"]:
             ts_token = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
@@ -1614,7 +1642,7 @@ def run():
             consecutive_fail += 1
             log("vote attempt failed (%s)%s" % (status, " via proxy" if proxy else ""))
             if status in ("bot", "captcha"):
-                sleep_after = max(sleep_after, random.uniform(80, 130))
+                sleep_after = max(sleep_after, random.uniform(25, 50))
             if consecutive_fail >= 3:
                 notify("vote_fail", "%d Ls in a row (last: %s) — this is so cooked, investigating"
                        % (consecutive_fail, status), cooldown=180)
