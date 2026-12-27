@@ -949,8 +949,9 @@ def browser_vote(participant, proxy, attempts=4):
         try:
             code, d = _browser_attempt(participant, proxy)
         except Exception as e:
+            msg = str(e).replace("\n", " | ")
             log("browser vote attempt %d/%d failed: %s"
-                % (i + 1, attempts, str(e).replace("\n", " | ")[:700]))
+                % (i + 1, attempts, msg[-700:]))
             continue
         dt = time.time() - t0
         code_s = (d or {}).get("code") if isinstance(d, dict) else ""
