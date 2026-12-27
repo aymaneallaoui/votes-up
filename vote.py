@@ -899,6 +899,25 @@ def _browser_attempt(participant, proxy):
                 user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
             )
             ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>false});")
+            blocked_hosts = (
+                "facebook.com", "fbcdn.net", "fbsbx.com", "youtube.com", "ytimg.com",
+                "tiktok.com", "twitter.com", "twimg.com", "instagram.com", "doubleclick.net",
+                "google-analytics.com", "googletagmanager.com", "onesignal.com", "googlesyndication.com",
+            )
+
+            def _route(route):
+                req = route.request
+                host = urllib.parse.urlsplit(req.url).hostname or ""
+                rtype = req.resource_type
+                if rtype in ("media", "font"):
+                    return route.abort()
+                if any(h in host for h in blocked_hosts):
+                    return route.abort()
+                if rtype == "image" and not any(h in host for h in ("cloudflare.com", "gstatic.com", "google.com")):
+                    return route.abort()
+                return route.continue_()
+
+            ctx.route("**/*", _route)
             page = ctx.new_page()
             page.goto(PAGE, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_function(
