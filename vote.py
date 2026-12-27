@@ -11,7 +11,6 @@ Runs as a long-lived guard service:
 import argparse
 import base64
 import concurrent.futures as cf
-import base64
 import html as html_lib
 import json
 import os
@@ -854,6 +853,128 @@ def solve_recaptcha(sitekey=None, action=None, task_type=None, proxy=None):
     return ""
 
 
+def _proxy_parts(proxy):
+    raw = (proxy or "").strip()
+    if "://" not in raw:
+        raw = "http://" + raw
+    u = urllib.parse.urlsplit(raw)
+    return u.hostname or "", u.port or 5000, urllib.parse.unquote(u.username or ""), urllib.parse.unquote(u.password or "")
+
+
+def _browser_attempt(participant, proxy):
+    from playwright.sync_api import sync_playwright
+    host, port, user, pwd = _proxy_parts(proxy)
+    if host and "proxyempire.io" in host and user:
+        user = re.sub(r"-sid-[A-Za-z0-9]+", "", user)
+        user = re.sub(r"-region-[A-Za-z0-9_-]+", "", user)
+        user = user + "-sid-" + secrets.token_hex(5)
+    launch_kwargs = {
+        "headless": False,
+        "args": ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
+        "timeout": 30000,
+    }
+    chrome_path = os.environ.get("CHROME_PATH")
+    if chrome_path:
+        launch_kwargs["executable_path"] = chrome_path
+    if host:
+        launch_kwargs["proxy"] = {"server": "http://%s:%d" % (host, port), "username": user, "password": pwd}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(**launch_kwargs)
+        try:
+            ctx = browser.new_context(
+                locale="ar-MA",
+                timezone_id="Africa/Casablanca",
+                viewport={"width": 412, "height": 915},
+                is_mobile=True,
+                has_touch=True,
+                user_agent="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
+            )
+            page = ctx.new_page()
+            page.goto(PAGE, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_function(
+                "document.getElementById('mcv') && window.turnstile && window.grecaptcha", timeout=15000
+            )
+            page.wait_for_timeout(2000)
+            clicked = page.evaluate(
+                "(n)=>{const b=document.querySelector('.mcv-card[data-num=\"'+n+'\"] .mcv-btn'); if(b){b.click(); return true;} return false;}",
+                participant,
+            )
+            if not clicked:
+                raise RuntimeError("vote button not found")
+            page.wait_for_timeout(2500)
+            box = page.locator(".mcv-dialog .mcv-captcha").bounding_box()
+            ts = ""
+            for _ in range(10):
+                ts = page.evaluate(
+                    "()=>{const i=document.querySelector('.mcv-dialog input[name=\"cf-turnstile-response\"]'); return i?i.value:'';}"
+                )
+                if ts:
+                    break
+                if box:
+                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                page.wait_for_timeout(1400)
+            if not ts:
+                raise RuntimeError("turnstile timeout")
+            rc = page.evaluate(
+                "async()=>{const cfg=JSON.parse(document.getElementById('mcv').getAttribute('data-cfg'));"
+                "await new Promise(r=>{const w=()=>{if(window.grecaptcha&&window.grecaptcha.ready)r();else setTimeout(w,200);};w();});"
+                "return await new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('rc timeout')),12000);"
+                "window.grecaptcha.ready(()=>{window.grecaptcha.execute(cfg.recaptcha,{action:'vote'}).then(k=>{clearTimeout(t);res(k);},e=>{clearTimeout(t);rej(e);});});});}"
+            )
+            if not rc:
+                raise RuntimeError("recaptcha empty")
+            tok = secrets.token_hex(16)
+            res = page.evaluate(
+                "async({rc,ts,tok,part})=>{const body={participant:Number(part),token:tok,turnstile:ts,recaptcha:rc};"
+                "const r=await fetch('https://mideltcom.com/wp-json/mideltcom/v1/vote',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"
+                "let d={}; try{d=await r.json();}catch(e){} return {status:r.status,d:d};}",
+                {"rc": rc, "ts": ts, "tok": tok, "part": participant},
+            )
+            return res.get("status", 0), res.get("d") or {}
+        finally:
+            try:
+                browser.close()
+            except Exception:
+                pass
+
+
+def browser_vote(participant, proxy, attempts=4):
+    last_code = ""
+    for i in range(attempts):
+        if i:
+            beat()
+            time.sleep(random.uniform(1.5, 3.0))
+        t0 = time.time()
+        try:
+            code, d = _browser_attempt(participant, proxy)
+        except Exception as e:
+            log("browser vote attempt %d/%d failed: %s" % (i + 1, attempts, str(e)[:120]))
+            continue
+        dt = time.time() - t0
+        code_s = (d or {}).get("code") if isinstance(d, dict) else ""
+        if code == 200 and "counts" in d and "voted" in d and d.get("voted"):
+            log("browser vote ok in %.1fs (participant=%d)" % (dt, participant))
+            return "ok", d
+        if code_s == "closed":
+            return "closed", d
+        if code_s == "ip_limit":
+            return "ip_limit", d
+        if code_s == "already_voted":
+            return "already", d
+        if code_s in ("bot", "captcha"):
+            last_code = code_s
+            log("browser vote attempt %d/%d: %s (%.1fs)" % (i + 1, attempts, code_s, dt))
+            continue
+        log("browser vote attempt %d/%d: http=%s code=%s (%.1fs)" % (i + 1, attempts, code, code_s, dt))
+        if code == 200:
+            return "fail", d
+    if last_code == "captcha":
+        return "captcha", None
+    if last_code == "bot":
+        return "bot", None
+    return "fail", None
+
+
 def api_post_vote(participant, token, proxy=None, timeout=None, captcha_token="", captcha_answer="",
                   turnstile="", recaptcha=""):
     payload = {"participant": participant, "token": token}
@@ -1002,8 +1123,6 @@ def run():
     log("service start: target=%d (%s) margin=%d low=%d poll=%g-%gs daily=%s@%s margin=%d proxies=%d alive=%d tz=%s"
         % (target, NAMES.get(target, "?"), CFG["margin"], CFG["low"], CFG["poll_min"], CFG["poll_max"],
            CFG["daily_at"], CFG["tz"], CFG["daily_margin"], len(load_proxies()), len(queue), CFG["tz"]))
-    if queue:
-        log("proxy0_b64=%s" % base64.b64encode(queue[0].encode()).decode())
     if not queue:
         log("WARNING: no working proxy configured (set PROXY_URLS or provide proxies.txt)")
         notify("no_proxy", "no proxies at startup, zero rizz — fix PROXY_URLS gang", cooldown=0)
@@ -1054,6 +1173,8 @@ def run():
         return None
 
     def do_vote(participant, proxy):
+        if os.environ.get("BROWSER_VOTE", "1") != "0":
+            return browser_vote(participant, proxy, attempts=int(os.environ.get("BROWSER_ATTEMPTS", "4")))
         token = secrets.token_hex(16)
         if CFG["captcha_key"]:
             ts_token = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
