@@ -1071,6 +1071,16 @@ def run():
                             % (label, c2, (d2 or {}).get("code"), str((d2 or {}).get("message", ""))[:80]))
                 except Exception as e:
                     log("probe2 error: %s" % e)
+                ext_rc = (os.environ.get("TEST_RECAPTCHA_TOKEN") or "").strip()
+                if ext_rc:
+                    try:
+                        t5 = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
+                        c5, d5 = api_post_vote(11, secrets.token_hex(16), proxy=None,
+                                               turnstile=t5, recaptcha=ext_rc)
+                        log("probe ext_rc: http=%s code=%s msg=%s"
+                            % (c5, (d5 or {}).get("code"), str((d5 or {}).get("message", ""))[:80]))
+                    except Exception as e:
+                        log("probe ext_rc error: %s" % e)
 
         threading.Thread(target=self_test, daemon=True).start()
     else:
