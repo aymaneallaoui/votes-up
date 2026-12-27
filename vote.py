@@ -1109,6 +1109,7 @@ def run():
                 return "ip_limit", d
             if code_s == "closed":
                 return "closed", d
+            log("vote rejected: http=%s code=%s body=%s" % (code, code_s, str(d)[:180]))
         return "fail", None
 
     def vote_with(participant, proxy):
