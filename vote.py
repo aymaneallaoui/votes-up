@@ -789,7 +789,20 @@ def solve_turnstile(sitekey=None, action=None):
     return ""
 
 
-def solve_recaptcha(sitekey=None, action=None, task_type=None):
+def _capsolver_proxy(proxy):
+    if not proxy:
+        return ""
+    p = proxy.strip()
+    if "://" in p:
+        p = p.split("://", 1)[1]
+    if "@" in p:
+        auth, host = p.rsplit("@", 1)
+        if auth and ":" in host:
+            return "http:%s:%s" % (host, auth)
+    return "http:" + p
+
+
+def solve_recaptcha(sitekey=None, action=None, task_type=None, proxy=None):
     key = CFG.get("captcha_key", "")
     if not key:
         return ""
@@ -797,18 +810,25 @@ def solve_recaptcha(sitekey=None, action=None, task_type=None):
     action = action or CFG.get("recaptcha_action", "vote")
     deadline = time.time() + 120
     if _provider() == "capsolver":
-        task_type = (task_type or os.environ.get("RECAPTCHA_TASK_TYPE") or "ReCaptchaV3TaskProxyLess").strip()
+        if proxy:
+            task_type = task_type or os.environ.get("RECAPTCHA_PROXY_TASK_TYPE") or "ReCaptchaV3Task"
+        else:
+            task_type = task_type or os.environ.get("RECAPTCHA_TASK_TYPE") or "ReCaptchaV3TaskProxyLess"
+        task_type = task_type.strip()
         task = {
             "type": task_type,
             "websiteURL": PAGE,
             "websiteKey": sitekey,
             "pageAction": action,
         }
+        if proxy:
+            task["proxy"] = _capsolver_proxy(proxy)
         tok = _capsolver_task(key, task, deadline)
         if tok:
             return tok
         if task_type != "ReCaptchaV3TaskProxyLess":
             task["type"] = "ReCaptchaV3TaskProxyLess"
+            task.pop("proxy", None)
             return _capsolver_task(key, task, deadline)
         return ""
     try:
@@ -1008,19 +1028,12 @@ def run():
 
         def solver_worker():
             while not pool_stop.is_set():
-                did = False
-                if token_q.qsize() < 3:
+                if token_q.qsize() < 4:
                     t = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
-                    if t:
-                        token_q.put((t, time.time()))
-                        did = True
-                if recaptcha_q.qsize() < 3:
-                    t = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
-                    if t:
-                        recaptcha_q.put((t, time.time()))
-                        did = True
-                if not did:
-                    time.sleep(2)
+                    if not t:
+                        time.sleep(1)
+                else:
+                    time.sleep(0.5)
 
         for _ in range(max(1, CFG["captcha_workers"])):
             threading.Thread(target=solver_worker, daemon=True).start()
@@ -1085,8 +1098,8 @@ def run():
             if CFG["captcha_key"]:
                 ts_token = take_token(token_q, solve_turnstile,
                                       CFG["turnstile_sitekey"], CFG["turnstile_action"])
-                rc_token = take_token(recaptcha_q, solve_recaptcha,
-                                      CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
+                rc_token = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"],
+                                           proxy=proxy)
             else:
                 ts_token, rc_token = "", ""
             if not ts_token or not rc_token:
