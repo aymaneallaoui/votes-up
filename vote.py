@@ -1030,6 +1030,8 @@ def run():
             ts = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
             log("captcha self-test: turnstile=%s (%.1fs)" % ("ok" if ts else "FAIL", time.time() - t0))
             if ts:
+                log("ts_token=%s" % ts)
+            if ts:
                 token_q.put((ts, time.time()))
             t0 = time.time()
             rc = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
