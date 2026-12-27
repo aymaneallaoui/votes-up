@@ -1327,11 +1327,25 @@ def run():
             return 0
         log("voting is closed — voting stopped, idle keep-alive (CLOSED_MODE=idle)")
         notify("closed", "poll closed — gg, voting stopped, chilling keep-alive", cooldown=0)
+        last_check = 0.0
         while True:
             beat()
             if stop_requested():
                 log("stop requested")
                 return 0
+            now = time.time()
+            if now - last_check >= 10:
+                last_check = now
+                try:
+                    d = api_get("results", timeout=8)
+                    if d.get("open"):
+                        state["closed"] = False
+                        save_json(path("state.json"), state)
+                        log("voting reopened — resuming voter")
+                        notify("reopen", "poll reopened — we're so back", cooldown=0)
+                        os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
+                except Exception:
+                    pass
             time.sleep(5)
 
     last_mtime = os.path.getmtime(path("proxies.txt")) if os.path.exists(path("proxies.txt")) else 0
