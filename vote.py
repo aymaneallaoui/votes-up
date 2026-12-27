@@ -1052,6 +1052,18 @@ def run():
             if not ts or not rc:
                 notify("captcha_solve", "captcha self-test failed: turnstile=%s recaptcha=%s — cooked"
                        % ("ok" if ts else "FAIL", "ok" if rc else "FAIL"), cooldown=0)
+            if os.environ.get("CAPTCHA_DEBUG"):
+                try:
+                    plist = load_proxies()
+                    for label, pp, part in (("direct", None, 15), ("proxy", plist[0] if plist else None, 14)):
+                        t2 = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
+                        r2 = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
+                        c2, d2 = api_post_vote(part, secrets.token_hex(16), proxy=pp,
+                                               turnstile=t2, recaptcha=r2)
+                        log("probe2 %s: http=%s code=%s msg=%s"
+                            % (label, c2, (d2 or {}).get("code"), str((d2 or {}).get("message", ""))[:80]))
+                except Exception as e:
+                    log("probe2 error: %s" % e)
 
         threading.Thread(target=self_test, daemon=True).start()
     else:
