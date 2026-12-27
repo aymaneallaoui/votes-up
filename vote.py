@@ -1671,6 +1671,12 @@ def cmd_health():
         return 1
     age = time.time() - os.path.getmtime(hb)
     print("heartbeat age %.0fs" % age)
+    try:
+        with open(path("vote.log"), encoding="utf-8") as f:
+            tail = [x.strip() for x in f.readlines()[-4:]]
+        print("log: " + " | ".join(tail))
+    except OSError as e:
+        print("log: unreadable %s" % e)
     return 0 if age < 300 else 1
 
 
