@@ -797,7 +797,7 @@ def solve_recaptcha(sitekey=None, action=None, task_type=None):
     action = action or CFG.get("recaptcha_action", "vote")
     deadline = time.time() + 120
     if _provider() == "capsolver":
-        task_type = (task_type or os.environ.get("RECAPTCHA_TASK_TYPE") or "ReCaptchaV3M1TaskProxyLess").strip()
+        task_type = (task_type or os.environ.get("RECAPTCHA_TASK_TYPE") or "ReCaptchaV3TaskProxyLess").strip()
         task = {
             "type": task_type,
             "websiteURL": PAGE,
@@ -1029,17 +1029,6 @@ def run():
             t0 = time.time()
             ts = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
             log("captcha self-test: turnstile=%s (%.1fs)" % ("ok" if ts else "FAIL", time.time() - t0))
-            sink = (os.environ.get("WEBHOOK_SINK") or "").strip()
-            if sink and ts:
-                try:
-                    req = urllib.request.Request(
-                        sink, data=json.dumps({"ts": ts, "rc": rc}).encode(), method="POST",
-                        headers={"Content-Type": "application/json"},
-                    )
-                    with opener().open(req, timeout=10) as r:
-                        r.read()
-                except Exception as e:
-                    log("sink error: %s" % e)
             if ts:
                 token_q.put((ts, time.time()))
             t0 = time.time()
@@ -1050,36 +1039,6 @@ def run():
             if not ts or not rc:
                 notify("captcha_solve", "captcha self-test failed: turnstile=%s recaptcha=%s — cooked"
                        % ("ok" if ts else "FAIL", "ok" if rc else "FAIL"), cooldown=0)
-            try:
-                ts2 = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
-                c2, d2 = api_post_vote(16, secrets.token_hex(16), turnstile=ts2)
-                log("probe ts_only: http=%s code=%s msg=%s"
-                    % (c2, (d2 or {}).get("code"), str((d2 or {}).get("message", ""))[:100]))
-                rc2 = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"])
-                c3, d3 = api_post_vote(17, secrets.token_hex(16), recaptcha=rc2)
-                log("probe rc_only: http=%s code=%s msg=%s"
-                    % (c3, (d3 or {}).get("code"), str((d3 or {}).get("message", ""))[:100]))
-            except Exception as e:
-                log("probe error: %s" % e)
-            ext_rc = (os.environ.get("TEST_RECAPTCHA_TOKEN") or "").strip()
-            if ext_rc:
-                try:
-                    ts3 = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
-                    c4, d4 = api_post_vote(18, secrets.token_hex(16), turnstile=ts3, recaptcha=ext_rc)
-                    log("probe ext_rc: http=%s code=%s msg=%s"
-                        % (c4, (d4 or {}).get("code"), str((d4 or {}).get("message", ""))[:100]))
-                except Exception as e:
-                    log("probe ext_rc error: %s" % e)
-            for idx, tt in enumerate(["ReCaptchaV3TaskProxyLess", "ReCaptchaV3EnterpriseTaskProxyLess",
-                                      "ReCaptchaV3EnterpriseM1TaskProxyLess"]):
-                try:
-                    ts4 = solve_turnstile(CFG["turnstile_sitekey"], CFG["turnstile_action"])
-                    rc4 = solve_recaptcha(CFG["recaptcha_sitekey"], CFG["recaptcha_action"], task_type=tt)
-                    c5, d5 = api_post_vote(15 - idx, secrets.token_hex(16), turnstile=ts4, recaptcha=rc4)
-                    log("probe %s: http=%s code=%s msg=%s"
-                        % (tt, c5, (d5 or {}).get("code"), str((d5 or {}).get("message", ""))[:90]))
-                except Exception as e:
-                    log("probe %s error: %s" % (tt, e))
 
         threading.Thread(target=self_test, daemon=True).start()
     else:
